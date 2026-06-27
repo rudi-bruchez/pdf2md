@@ -64,13 +64,18 @@ func dispatch(ctx context.Context, args []string) (int, error) {
 		if err := loadEnvAndStat(opt, root, true); err != nil {
 			return 1, err
 		}
-		backend, err := buildBackend(opt)
-		if err != nil {
-			return 1, err
-		}
-		bb, ok := backend.(ocr.BatchBackend)
-		if !ok {
-			return 1, fmt.Errorf("le backend %q ne supporte pas le mode batch", opt.backend)
+		// Le backend n'est pas nécessaire pour un scan en dry-run.
+		var bb ocr.BatchBackend
+		if !(sub == "scan" && sopt.dryRun) {
+			backend, err := buildBackend(opt)
+			if err != nil {
+				return 1, err
+			}
+			var ok bool
+			bb, ok = backend.(ocr.BatchBackend)
+			if !ok {
+				return 1, fmt.Errorf("le backend %q ne supporte pas le mode batch", opt.backend)
+			}
 		}
 		var sum summary
 		if sub == "scan" {
@@ -328,19 +333,10 @@ func runResume(ctx context.Context, b ocr.BatchBackend, root string, opt options
 }
 
 // runScan découvre, classe, soumet par lots, poll, récupère, écrit les .md.
+// En mode dry-run, la fonction retourne après la classification sans jamais
+// utiliser le backend b (qui peut être nil dans ce cas).
 func runScan(ctx context.Context, b ocr.BatchBackend, root string, opt options, sopt scanOptions, poll pollFunc) (summary, error) {
 	var sum summary
-
-	if !sopt.force {
-		if _, ok, _ := batch.Load(root); ok {
-			rs, err := runResume(ctx, b, root, opt, poll)
-			if err != nil {
-				return sum, err
-			}
-			sum.succeeded += rs.succeeded
-			sum.failed += rs.failed
-		}
-	}
 
 	pdfs, err := discovery.Walk(root, discovery.Options{
 		ExcludeGlobs:   sopt.excludeGlobs,
@@ -369,7 +365,23 @@ func runScan(ctx context.Context, b ocr.BatchBackend, root string, opt options, 
 		}
 	}
 
-	if sopt.dryRun || len(todo) == 0 {
+	// Le dry-run s'arrête ici : on ne touche jamais au backend.
+	if sopt.dryRun {
+		return sum, nil
+	}
+
+	if !sopt.force {
+		if _, ok, _ := batch.Load(root); ok {
+			rs, err := runResume(ctx, b, root, opt, poll)
+			if err != nil {
+				return sum, err
+			}
+			sum.succeeded += rs.succeeded
+			sum.failed += rs.failed
+		}
+	}
+
+	if len(todo) == 0 {
 		return sum, nil
 	}
 

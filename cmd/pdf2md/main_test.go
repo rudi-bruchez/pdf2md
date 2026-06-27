@@ -117,6 +117,31 @@ func TestRunResumeConsumesJournal(t *testing.T) {
 	}
 }
 
+// TestRunScanDryRunNeedsNoBackend vérifie que le dry-run ne panique pas avec
+// un backend nil et ne produit aucun fichier .md.
+func TestRunScanDryRunNeedsNoBackend(t *testing.T) {
+	root := t.TempDir()
+	pdf := filepath.Join(root, "a.pdf")
+	if err := os.WriteFile(pdf, []byte("%PDF"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	sum, err := runScan(context.Background(), nil, root, options{}, scanOptions{dryRun: true}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runScan dry-run: %v", err)
+	}
+	if sum.discovered != 1 {
+		t.Fatalf("discovered = %d, attendu 1", sum.discovered)
+	}
+	if sum.submitted != 0 {
+		t.Fatalf("submitted = %d, attendu 0", sum.submitted)
+	}
+	// Aucun .md ne doit avoir été écrit.
+	if _, err := os.Stat(filepath.Join(root, "a.md")); !os.IsNotExist(err) {
+		t.Fatal("a.md ne devrait pas exister en dry-run")
+	}
+}
+
 // allBackend implémente ocr.BatchBackend et renvoie le même markdown pour
 // chaque document, quel que soit le custom_id.
 type allBackend struct{ md string }
