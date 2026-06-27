@@ -31,15 +31,15 @@ const version = "0.0.0-dev"
 
 // options regroupe les valeurs des flags après parsing.
 type options struct {
-	out         string // fichier de sortie ; vide = <base>.md à côté du PDF
-	backend     string // mistral | local ; vide = auto (mistral si clé, sinon local)
-	lang        string // langue OCR pour le backend local (format Tesseract)
-	pages       string // sous-ensemble de pages (ex. 1-10) ; vide = tout
-	model       string // modèle OCR du backend cloud
-	baseURL     string // endpoint OCR (vide = API publique)
-	env         string // chemin du .env à charger
-	tableFormat string // format des tableaux OCR (vide = markdown)
-	logFormat   string // text | json (défaut text)
+	out          string // fichier de sortie ; vide = <base>.md à côté du PDF
+	backend      string // mistral | local ; vide = auto (mistral si clé, sinon local)
+	lang         string // langue OCR pour le backend local (format Tesseract)
+	pages        string // sous-ensemble de pages (ex. 1-10) ; vide = tout
+	model        string // modèle OCR du backend cloud
+	baseURL      string // endpoint OCR (vide = API publique)
+	env          string // chemin du .env à charger
+	tableFormat  string // format des tableaux OCR (vide = markdown)
+	logFormat    string // text | json (défaut text)
 	raw          bool   // ne pas nettoyer le texte OCR
 	quiet        bool   // silence des messages de progression sur stderr
 	showVersion  bool   // afficher la version et quitter
@@ -338,6 +338,7 @@ func runFile(ctx context.Context, b ocr.Backend, input string, opt options) erro
 			return fmt.Errorf("sidecar de %s : %w", input, err)
 		}
 	}
+	removeStaleError(input)
 	return nil
 }
 
@@ -348,7 +349,7 @@ type scanOptions struct {
 	force          bool
 	dryRun         bool
 	maxItems       int
-	maxBytes       int           // borne de taille approximative du JSONL d'un lot (octets) ; 0 = illimité
+	maxBytes       int // borne de taille approximative du JSONL d'un lot (octets) ; 0 = illimité
 	pollInterval   time.Duration
 }
 

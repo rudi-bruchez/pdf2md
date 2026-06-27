@@ -45,4 +45,8 @@ func TestJSON(t *testing.T) {
 	if len(pages) != 2 {
 		t.Fatalf("pages = %v", pages)
 	}
+	p0 := pages[0].(map[string]any)
+	if p0["index"].(float64) != 0 || p0["markdown"] != "p1" {
+		t.Errorf("pages[0] = %v", p0)
+	}
 }
