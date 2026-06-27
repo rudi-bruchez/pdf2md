@@ -4,7 +4,9 @@ package batch
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -41,7 +43,7 @@ func Save(root string, j Journal) error {
 // Load lit le journal. Le booléen est faux si le fichier n'existe pas.
 func Load(root string) (Journal, bool, error) {
 	data, err := os.ReadFile(JournalPath(root))
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return Journal{}, false, nil
 	}
 	if err != nil {
@@ -57,7 +59,7 @@ func Load(root string) (Journal, bool, error) {
 // Remove supprime le journal. Absence = pas d'erreur.
 func Remove(root string) error {
 	err := os.Remove(JournalPath(root))
-	if err != nil && !os.IsNotExist(err) {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("suppression du journal : %w", err)
 	}
 	return nil

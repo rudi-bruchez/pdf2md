@@ -166,3 +166,48 @@ func (a allBackend) FetchResults(_ context.Context, h ocr.BatchHandle) ([]ocr.Ba
 	}
 	return out, nil
 }
+
+// recordingBatch enregistre les appels SubmitBatch pour vérifier qu'une reprise
+// implicite ne resoumet pas les documents déjà récupérés.
+type recordingBatch struct {
+	allBackend
+	submitted [][]ocr.Job
+}
+
+func (r *recordingBatch) SubmitBatch(ctx context.Context, jobs []ocr.Job, opt ocr.Options) (ocr.BatchHandle, error) {
+	r.submitted = append(r.submitted, jobs)
+	return r.allBackend.SubmitBatch(ctx, jobs, opt)
+}
+
+func TestRunScanImplicitResumeDoesNotResubmit(t *testing.T) {
+	root := t.TempDir()
+	pdf := filepath.Join(root, "a.pdf")
+	os.WriteFile(pdf, []byte("%PDF"), 0o644)
+
+	cid := batch.CustomID(root, pdf)
+	jr := batch.Journal{
+		ToolVersion: version,
+		Jobs: []ocr.BatchHandle{{
+			JobID: "job", InputFileID: "in", OutputFileID: "out",
+			Mapping: map[string]string{cid: pdf},
+		}},
+	}
+	if err := batch.Save(root, jr); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	rb := &recordingBatch{allBackend: allBackend{md: "Repris"}}
+	sum, err := runScan(context.Background(), rb, root, options{}, scanOptions{}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runScan: %v", err)
+	}
+	if len(rb.submitted) != 0 {
+		t.Fatalf("SubmitBatch appelé %d fois, attendu 0 (document déjà récupéré par la reprise)", len(rb.submitted))
+	}
+	if sum.succeeded != 1 {
+		t.Fatalf("résumé = %+v", sum)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "a.md")); string(b) != "Repris\n" {
+		t.Fatalf("a.md = %q", b)
+	}
+}

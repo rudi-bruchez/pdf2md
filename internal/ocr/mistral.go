@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 )
@@ -109,6 +110,7 @@ func ocrRequestBody(documentURL string, opt Options) map[string]any {
 
 // resultFromOCR concatène les pages dans l'ordre d'index.
 func resultFromOCR(resp ocrResponse) Result {
+	sort.Slice(resp.Pages, func(i, j int) bool { return resp.Pages[i].Index < resp.Pages[j].Index })
 	parts := make([]string, 0, len(resp.Pages))
 	for _, p := range resp.Pages {
 		parts = append(parts, p.Markdown)

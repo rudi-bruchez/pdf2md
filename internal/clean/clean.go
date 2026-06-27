@@ -43,13 +43,9 @@ func normalize(s string) string {
 	return strings.TrimRight(s, "\n") + "\n"
 }
 
-// dehyphenate joint un mot coupé en fin de ligne, sauf à l'intérieur d'un
-// tableau (lignes commençant par "|").
+// dehyphenate joint un mot coupé en fin de ligne. Le motif hyphenEOL ne
+// capture pas "|", donc une césure au sein d'une cellule de tableau reste
+// intacte par construction.
 func dehyphenate(s string) string {
-	if strings.Contains(s, "|") {
-		// Prudence : on ne dé-césure que si la ligne coupée n'est pas une
-		// ligne de tableau. Le motif ne capture pas les "|", donc une césure
-		// au sein d'une cellule reste intacte par construction du motif.
-	}
 	return hyphenEOL.ReplaceAllString(s, "$1$2")
 }

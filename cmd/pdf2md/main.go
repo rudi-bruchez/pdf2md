@@ -35,6 +35,7 @@ type options struct {
 	model       string // modèle OCR du backend cloud
 	baseURL     string // endpoint OCR (vide = API publique)
 	env         string // chemin du .env à charger
+	tableFormat string // format des tableaux OCR (vide = markdown)
 	raw         bool   // ne pas nettoyer le texte OCR
 	quiet       bool   // silence des messages de progression sur stderr
 	showVersion bool   // afficher la version et quitter
@@ -86,7 +87,9 @@ func dispatch(ctx context.Context, args []string) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		logSummary(sub, root, sum)
+		if !opt.quiet {
+			logSummary(sub, root, sum)
+		}
 		if sum.failed > 0 {
 			return 2, nil
 		}
@@ -163,6 +166,8 @@ func parseScanFlags(sub string, args []string) (options, scanOptions, string, er
 		fs.BoolVar(&sopt.dryRun, "dry-run", false, "planifier sans soumettre")
 		fs.IntVar(&sopt.maxItems, "max-batch-items", 0, "taille max d'un lot (0 = illimité)")
 		fs.DurationVar(&sopt.pollInterval, "poll-interval", 10*time.Second, "fréquence de poll des jobs")
+		fs.StringVar(&opt.tableFormat, "table-format", "markdown", "format des tableaux (markdown par défaut)")
+		fs.IntVar(&sopt.maxBytes, "max-batch-bytes", 0, "taille max approximative du JSONL (non appliqué en P0)")
 	}
 	if err := fs.Parse(args); err != nil {
 		return opt, sopt, "", err
@@ -232,9 +237,13 @@ func buildBackend(opt options) (ocr.Backend, error) {
 
 // ocrOptions traduit les flags CLI en options OCR.
 func ocrOptions(opt options) ocr.Options {
+	tf := opt.tableFormat
+	if tf == "" {
+		tf = "markdown"
+	}
 	return ocr.Options{
 		Model:       opt.model,
-		TableFormat: "markdown",
+		TableFormat: tf,
 		Pages:       opt.pages,
 		Raw:         opt.raw,
 	}
@@ -267,6 +276,7 @@ type scanOptions struct {
 	force          bool
 	dryRun         bool
 	maxItems       int
+	maxBytes       int           // parsé mais non appliqué en P0 (réservé pour la segmentation future)
 	pollInterval   time.Duration
 }
 
@@ -314,6 +324,7 @@ func runResume(ctx context.Context, b ocr.BatchBackend, root string, opt options
 			return sum, err
 		}
 		if st.State != ocr.BatchSuccess {
+			_ = batch.Remove(root) // ne pas laisser un journal orphelin bloquer les runs futurs
 			return sum, fmt.Errorf("reprise : job %s en échec (%s)", h.JobID, st.State)
 		}
 		if st.OutputFileID != "" {
@@ -333,8 +344,9 @@ func runResume(ctx context.Context, b ocr.BatchBackend, root string, opt options
 }
 
 // runScan découvre, classe, soumet par lots, poll, récupère, écrit les .md.
-// En mode dry-run, la fonction retourne après la classification sans jamais
-// utiliser le backend b (qui peut être nil dans ce cas).
+// En mode dry-run, la fonction retourne après le comptage sans jamais utiliser
+// le backend b (qui peut être nil dans ce cas). La reprise implicite a lieu
+// avant la classification pour que les .md récupérés ne soient pas resoumis.
 func runScan(ctx context.Context, b ocr.BatchBackend, root string, opt options, sopt scanOptions, poll pollFunc) (summary, error) {
 	var sum summary
 
@@ -348,6 +360,37 @@ func runScan(ctx context.Context, b ocr.BatchBackend, root string, opt options, 
 	}
 	sum.discovered = len(pdfs)
 
+	// Le dry-run s'arrête ici : on ne touche jamais au backend.
+	if sopt.dryRun {
+		for _, p := range pdfs {
+			if sopt.force {
+				continue
+			}
+			need, err := discovery.NeedsProcessing(p)
+			if err != nil {
+				return sum, err
+			}
+			if !need {
+				sum.skipped++
+			}
+		}
+		return sum, nil
+	}
+
+	// Reprise implicite avant la classification : les .md récupérés par la
+	// reprise seront vus comme "à jour" et skippés à l'étape suivante.
+	if !sopt.force {
+		if _, ok, _ := batch.Load(root); ok {
+			rs, err := runResume(ctx, b, root, opt, poll)
+			if err != nil {
+				return sum, err
+			}
+			sum.succeeded += rs.succeeded
+			sum.failed += rs.failed
+		}
+	}
+
+	// Classification après la reprise : les fichiers déjà écrits sont skippés.
 	var todo []string
 	for _, p := range pdfs {
 		if sopt.force {
@@ -362,22 +405,6 @@ func runScan(ctx context.Context, b ocr.BatchBackend, root string, opt options, 
 			todo = append(todo, p)
 		} else {
 			sum.skipped++
-		}
-	}
-
-	// Le dry-run s'arrête ici : on ne touche jamais au backend.
-	if sopt.dryRun {
-		return sum, nil
-	}
-
-	if !sopt.force {
-		if _, ok, _ := batch.Load(root); ok {
-			rs, err := runResume(ctx, b, root, opt, poll)
-			if err != nil {
-				return sum, err
-			}
-			sum.succeeded += rs.succeeded
-			sum.failed += rs.failed
 		}
 	}
 

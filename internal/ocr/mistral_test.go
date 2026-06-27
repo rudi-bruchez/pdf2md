@@ -26,7 +26,7 @@ func TestMistralConvert(t *testing.T) {
 		doc, _ := req["document"].(map[string]any)
 		url, _ := doc["document_url"].(string)
 		if !strings.HasPrefix(url, "data:application/pdf;base64,") {
-			t.Errorf("document_url ne commence pas par le data URI attendu : %q", url[:30])
+			t.Errorf("document_url ne commence pas par le data URI attendu : %q", url)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"pages":[{"index":0,"markdown":"page un"},{"index":1,"markdown":"page deux"}],"usage_info":{"pages_processed":2}}`)
