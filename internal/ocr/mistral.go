@@ -11,7 +11,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
-	"sort"
 	"strings"
 	"time"
 )
@@ -337,9 +336,4 @@ func parseBatchOutput(jsonl []byte) ([]BatchResult, error) {
 		return nil, fmt.Errorf("lecture sortie batch : %w", err)
 	}
 	return out, nil
-}
-
-// sortJobs trie les jobs par custom_id pour un ordre stable.
-func sortJobs(jobs []Job) {
-	sort.Slice(jobs, func(i, j int) bool { return jobs[i].CustomID < jobs[j].CustomID })
 }
