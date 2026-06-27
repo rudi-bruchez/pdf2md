@@ -3,6 +3,7 @@
 package discovery
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -13,8 +14,12 @@ import (
 
 // Options pilote le parcours.
 type Options struct {
-	ExcludeGlobs   []string
-	IncludeHidden  bool
+	ExcludeGlobs  []string
+	IncludeHidden bool
+	// FollowSymlinks inclut les fichiers PDF accessibles via un lien symbolique.
+	// En P0, ce flag ne concerne que les fichiers symlinkés ; filepath.WalkDir
+	// ne descend pas dans les répertoires symlinkés, donc le suivi de
+	// répertoires-symlinks n'est pas implémenté.
 	FollowSymlinks bool
 }
 
@@ -24,7 +29,6 @@ func Walk(root string, opt Options) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chemin absolu de %s : %w", root, err)
 	}
-	parentRoot := filepath.Dir(absRoot)
 	var found []string
 	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -46,8 +50,8 @@ func Walk(root string, opt Options) ([]string, error) {
 		if !strings.EqualFold(filepath.Ext(name), ".pdf") {
 			return nil
 		}
-		relPath, _ := filepath.Rel(parentRoot, path)
-		if excluded(relPath, opt.ExcludeGlobs) {
+		rel, _ := filepath.Rel(absRoot, path)
+		if excluded(rel, opt.ExcludeGlobs) {
 			return nil
 		}
 		found = append(found, path)
@@ -60,6 +64,10 @@ func Walk(root string, opt Options) ([]string, error) {
 	return found, nil
 }
 
+// excluded indique si path doit être ignoré selon globs.
+// Les motifs sont comparés au chemin relatif à la racine de scan et au nom de
+// base. filepath.Match ne traverse pas les séparateurs /, donc un motif comme
+// sous/dossier/* cible un sous-chemin précis sans correspondre à d'autres niveaux.
 func excluded(path string, globs []string) bool {
 	for _, g := range globs {
 		if ok, _ := filepath.Match(g, path); ok {
@@ -82,7 +90,7 @@ func MarkdownPath(pdfPath string) string {
 func NeedsProcessing(pdfPath string) (bool, error) {
 	md := MarkdownPath(pdfPath)
 	mdInfo, err := os.Stat(md)
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return true, nil
 	}
 	if err != nil {

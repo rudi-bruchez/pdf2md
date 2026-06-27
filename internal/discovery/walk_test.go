@@ -38,7 +38,7 @@ func TestWalkExcludeGlob(t *testing.T) {
 	os.MkdirAll(filepath.Join(root, "skip"), 0o755)
 	os.WriteFile(filepath.Join(root, "skip", "drop.pdf"), []byte("x"), 0o644)
 
-	got, err := Walk(root, Options{ExcludeGlobs: []string{"*/skip/*"}})
+	got, err := Walk(root, Options{ExcludeGlobs: []string{"skip/*"}})
 	if err != nil {
 		t.Fatalf("Walk: %v", err)
 	}
@@ -81,5 +81,27 @@ func TestNeedsProcessing(t *testing.T) {
 	os.Chtimes(pdf, now, now)
 	if ok, _ := NeedsProcessing(pdf); !ok {
 		t.Fatal(".md plus ancien devrait être à traiter")
+	}
+}
+
+func TestWalkSkipsSymlinkByDefault(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "a.pdf")
+	os.WriteFile(real, []byte("x"), 0o644)
+	link := filepath.Join(root, "link.pdf")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("lien symbolique non supporté sur cette plateforme :", err)
+	}
+
+	// Par défaut les symlinks sont ignorés : un seul PDF trouvé.
+	got, err := Walk(root, Options{})
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("attendu 1 fichier (symlink ignoré), obtenu %d : %v", len(got), got)
+	}
+	if got[0] != real {
+		t.Fatalf("attendu %s, obtenu %s", real, got[0])
 	}
 }
