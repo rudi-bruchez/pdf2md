@@ -108,18 +108,21 @@ func ocrRequestBody(documentURL string, opt Options) map[string]any {
 	return body
 }
 
-// resultFromOCR concatène les pages dans l'ordre d'index.
+// resultFromOCR fusionne les pages dans l'ordre d'index et conserve le détail
+// par page.
 func resultFromOCR(resp ocrResponse) Result {
 	sort.Slice(resp.Pages, func(i, j int) bool { return resp.Pages[i].Index < resp.Pages[j].Index })
 	parts := make([]string, 0, len(resp.Pages))
+	pages := make([]Page, 0, len(resp.Pages))
 	for _, p := range resp.Pages {
 		parts = append(parts, p.Markdown)
+		pages = append(pages, Page{Index: p.Index, Markdown: p.Markdown})
 	}
-	pages := resp.UsageInfo.PagesProcessed
-	if pages == 0 {
-		pages = len(resp.Pages)
+	count := resp.UsageInfo.PagesProcessed
+	if count == 0 {
+		count = len(resp.Pages)
 	}
-	return Result{Markdown: strings.Join(parts, "\n\n"), Pages: pages}
+	return Result{Markdown: strings.Join(parts, "\n\n"), PageCount: count, Pages: pages}
 }
 
 func dataURI(path string) (string, error) {

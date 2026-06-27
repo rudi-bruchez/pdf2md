@@ -44,8 +44,11 @@ func TestMistralConvert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Convert: %v", err)
 	}
-	if res.Pages != 2 {
-		t.Errorf("Pages = %d, attendu 2", res.Pages)
+	if res.PageCount != 2 {
+		t.Errorf("PageCount = %d, attendu 2", res.PageCount)
+	}
+	if len(res.Pages) != 2 || res.Pages[0].Markdown != "page un" || res.Pages[1].Markdown != "page deux" {
+		t.Errorf("Pages = %+v", res.Pages)
 	}
 	if res.Markdown != "page un\n\npage deux" {
 		t.Errorf("Markdown = %q", res.Markdown)

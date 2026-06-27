@@ -8,7 +8,7 @@ import (
 type stubBackend struct{}
 
 func (stubBackend) Convert(context.Context, string, Options) (Result, error) {
-	return Result{Markdown: "x", Pages: 1}, nil
+	return Result{Markdown: "x", PageCount: 1}, nil
 }
 
 func TestRegistryNewKnown(t *testing.T) {

@@ -8,10 +8,18 @@ import (
 	"net/http"
 )
 
-// Result est la sortie OCR d'un document : du markdown et le nombre de pages.
+// Page est le markdown OCR d'une page, repéré par son index.
+type Page struct {
+	Index    int    `json:"index"`
+	Markdown string `json:"markdown"`
+}
+
+// Result est la sortie OCR d'un document : markdown fusionné, nombre de pages,
+// et le markdown par page (pour un éventuel sidecar).
 type Result struct {
-	Markdown string
-	Pages    int
+	Markdown  string
+	PageCount int
+	Pages     []Page
 }
 
 // Options porte les paramètres de rendu influents.

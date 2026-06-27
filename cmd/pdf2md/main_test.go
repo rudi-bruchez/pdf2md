@@ -17,7 +17,7 @@ type fakeBackend struct {
 }
 
 func (f fakeBackend) Convert(context.Context, string, ocr.Options) (ocr.Result, error) {
-	return ocr.Result{Markdown: f.md, Pages: f.pages}, nil
+	return ocr.Result{Markdown: f.md, PageCount: f.pages}, nil
 }
 
 func TestRunFileWritesSiblingMarkdown(t *testing.T) {
@@ -162,7 +162,7 @@ func (allBackend) PollBatch(context.Context, ocr.BatchHandle) (ocr.BatchStatus, 
 func (a allBackend) FetchResults(_ context.Context, h ocr.BatchHandle) ([]ocr.BatchResult, error) {
 	var out []ocr.BatchResult
 	for id := range h.Mapping {
-		out = append(out, ocr.BatchResult{CustomID: id, Result: ocr.Result{Markdown: a.md, Pages: 1}})
+		out = append(out, ocr.BatchResult{CustomID: id, Result: ocr.Result{Markdown: a.md, PageCount: 1}})
 	}
 	return out, nil
 }
