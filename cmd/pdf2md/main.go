@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -36,6 +37,7 @@ type options struct {
 	baseURL     string // endpoint OCR (vide = API publique)
 	env         string // chemin du .env à charger
 	tableFormat string // format des tableaux OCR (vide = markdown)
+	logFormat   string // text | json (défaut text)
 	raw         bool   // ne pas nettoyer le texte OCR
 	quiet       bool   // silence des messages de progression sur stderr
 	showVersion bool   // afficher la version et quitter
@@ -60,6 +62,9 @@ func dispatch(ctx context.Context, args []string) (int, error) {
 		sub := args[0]
 		opt, sopt, root, err := parseScanFlags(sub, args[1:])
 		if err != nil {
+			return 1, err
+		}
+		if err := setupLogger(opt.logFormat); err != nil {
 			return 1, err
 		}
 		if err := loadEnvAndStat(opt, root, true); err != nil {
@@ -105,6 +110,9 @@ func dispatch(ctx context.Context, args []string) (int, error) {
 		fmt.Println("pdf2md", version)
 		return 0, nil
 	}
+	if err := setupLogger(opt.logFormat); err != nil {
+		return 1, err
+	}
 	if err := loadEnvAndStat(opt, input, false); err != nil {
 		return 1, err
 	}
@@ -128,6 +136,7 @@ func parseFileFlags(args []string) (options, string, error) {
 	fs.StringVar(&opt.model, "model", "mistral-ocr-latest", "modèle OCR cloud")
 	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique)")
 	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")
+	fs.StringVar(&opt.logFormat, "log-format", "text", "format des logs : text | json")
 	fs.BoolVar(&opt.raw, "raw", false, "ne pas nettoyer le texte OCR")
 	fs.BoolVar(&opt.quiet, "quiet", false, "silence des messages de progression")
 	fs.BoolVar(&opt.quiet, "q", false, "alias de --quiet")
@@ -155,6 +164,7 @@ func parseScanFlags(sub string, args []string) (options, scanOptions, string, er
 	fs.StringVar(&opt.model, "model", "mistral-ocr-latest", "modèle OCR cloud")
 	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique)")
 	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")
+	fs.StringVar(&opt.logFormat, "log-format", "text", "format des logs : text | json")
 	fs.BoolVar(&opt.raw, "raw", false, "ne pas nettoyer le texte OCR")
 	fs.BoolVar(&opt.quiet, "quiet", false, "silence des messages de progression")
 	fs.BoolVar(&opt.quiet, "q", false, "alias de --quiet")
@@ -215,6 +225,28 @@ func logSummary(mode, root string, sum summary) {
 		"mode", mode, "root", root,
 		"discovered", sum.discovered, "skipped", sum.skipped,
 		"submitted", sum.submitted, "succeeded", sum.succeeded, "failed", sum.failed)
+}
+
+// newLogHandler choisit le handler slog selon le format demandé.
+func newLogHandler(format string, w io.Writer) (slog.Handler, error) {
+	switch format {
+	case "", "text":
+		return slog.NewTextHandler(w, nil), nil
+	case "json":
+		return slog.NewJSONHandler(w, nil), nil
+	default:
+		return nil, fmt.Errorf("format de log inconnu %q (text|json)", format)
+	}
+}
+
+// setupLogger installe le logger par défaut sur stderr selon --log-format.
+func setupLogger(format string) error {
+	h, err := newLogHandler(format, os.Stderr)
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(slog.New(h))
+	return nil
 }
 
 // buildBackend construit le backend OCR demandé à partir des options et de

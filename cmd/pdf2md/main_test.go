@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +12,26 @@ import (
 	"pachadata.com/pdf2md/v2/internal/batch"
 	"pachadata.com/pdf2md/v2/internal/ocr"
 )
+
+func TestNewLogHandler(t *testing.T) {
+	h, err := newLogHandler("text", io.Discard)
+	if err != nil {
+		t.Fatalf("text: %v", err)
+	}
+	if _, ok := h.(*slog.TextHandler); !ok {
+		t.Errorf("text -> %T, attendu *slog.TextHandler", h)
+	}
+	h, err = newLogHandler("json", io.Discard)
+	if err != nil {
+		t.Fatalf("json: %v", err)
+	}
+	if _, ok := h.(*slog.JSONHandler); !ok {
+		t.Errorf("json -> %T, attendu *slog.JSONHandler", h)
+	}
+	if _, err := newLogHandler("xml", io.Discard); err == nil {
+		t.Error("une valeur inconnue devrait renvoyer une erreur")
+	}
+}
 
 type fakeBackend struct {
 	md    string
