@@ -13,18 +13,23 @@ import (
 	"os"
 	"os/signal"
 
+	"pachadata.com/pdf2md/v2/internal/atomic"
+	"pachadata.com/pdf2md/v2/internal/clean"
+	"pachadata.com/pdf2md/v2/internal/discovery"
 	"pachadata.com/pdf2md/v2/internal/dotenv"
+	"pachadata.com/pdf2md/v2/internal/ocr"
 )
 
 const version = "0.0.0-dev"
 
 // options regroupe les valeurs des flags après parsing.
 type options struct {
-	out     string // fichier de sortie ; vide = stdout
+	out     string // fichier de sortie ; vide = <base>.md à côté du PDF
 	backend string // mistral | local ; vide = auto (mistral si clé, sinon local)
 	lang    string // langue OCR pour le backend local (format Tesseract)
 	pages   string // sous-ensemble de pages (ex. 1-10) ; vide = tout
 	model   string // modèle OCR du backend cloud
+	baseURL string // endpoint OCR (vide = API publique)
 	env     string // chemin du .env à charger
 	raw     bool   // ne pas nettoyer le texte OCR
 	quiet   bool   // silence des messages de progression sur stderr
@@ -58,6 +63,7 @@ func run(ctx context.Context, args []string) error {
 	fs.StringVar(&opt.lang, "lang", "fra", "langue OCR du backend local (format Tesseract, ex. fra, fra+eng)")
 	fs.StringVar(&opt.pages, "pages", "", "sous-ensemble de pages (ex. 1-10, 3, 5-)")
 	fs.StringVar(&opt.model, "model", "mistral-ocr-latest", "modèle OCR du backend cloud")
+	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique) ; MISTRAL_BASE_URL équivalent")
 	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")
 	fs.BoolVar(&opt.raw, "raw", false, "ne pas nettoyer le texte OCR (pas de re-jointure/dé-césure)")
 	fs.BoolVar(&opt.quiet, "quiet", false, "silence des messages de progression sur stderr")
@@ -88,14 +94,58 @@ func run(ctx context.Context, args []string) error {
 		return fmt.Errorf("chargement de %s : %w", opt.env, err)
 	}
 
-	return convert(ctx, input, opt)
+	// Construit le backend OCR (P0 : mistral).
+	backend, err := buildBackend(opt)
+	if err != nil {
+		return err
+	}
+	return runFile(ctx, backend, input, opt)
 }
 
-// convert exécute la conversion PDF -> markdown selon le backend choisi.
-// À implémenter (P0) : sélection du backend, OCR, nettoyage, écriture.
-func convert(ctx context.Context, input string, opt options) error {
-	_ = ctx
-	_ = input
-	_ = opt
-	return errors.New("conversion non implémentée (squelette)")
+// buildBackend construit le backend OCR demandé à partir des options et de
+// l'environnement (clé et base-url).
+func buildBackend(opt options) (ocr.Backend, error) {
+	name := opt.backend
+	if name == "" {
+		name = "mistral"
+	}
+	baseURL := opt.baseURL
+	if baseURL == "" {
+		baseURL = os.Getenv("MISTRAL_BASE_URL")
+	}
+	return ocr.New(name, ocr.Config{
+		APIKey:    os.Getenv("MISTRAL_API_KEY"),
+		BaseURL:   baseURL,
+		UserAgent: "pdf2md/" + version,
+	})
+}
+
+// ocrOptions traduit les flags CLI en options OCR.
+func ocrOptions(opt options) ocr.Options {
+	return ocr.Options{
+		Model:       opt.model,
+		TableFormat: "markdown",
+		Pages:       opt.pages,
+		Raw:         opt.raw,
+	}
+}
+
+// runFile convertit un seul PDF et écrit le markdown (par défaut <base>.md à
+// côté ; -o pour un chemin explicite, -o - pour stdout).
+func runFile(ctx context.Context, b ocr.Backend, input string, opt options) error {
+	res, err := b.Convert(ctx, input, ocrOptions(opt))
+	if err != nil {
+		return fmt.Errorf("conversion de %s : %w", input, err)
+	}
+	md := clean.Render([]string{res.Markdown}, opt.raw)
+
+	switch opt.out {
+	case "-":
+		_, err := os.Stdout.WriteString(md)
+		return err
+	case "":
+		return atomic.WriteFile(discovery.MarkdownPath(input), []byte(md), 0o644)
+	default:
+		return atomic.WriteFile(opt.out, []byte(md), 0o644)
+	}
 }
