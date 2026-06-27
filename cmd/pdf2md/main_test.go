@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"pachadata.com/pdf2md/v2/internal/ocr"
 )
@@ -35,4 +36,74 @@ func TestRunFileWritesSiblingMarkdown(t *testing.T) {
 	if string(got) != "ab\n" {
 		t.Fatalf("md = %q", got)
 	}
+}
+
+func immediatePoll(ctx context.Context, b ocr.BatchBackend, h ocr.BatchHandle, _ time.Duration) (ocr.BatchStatus, error) {
+	return b.PollBatch(ctx, h)
+}
+
+func TestRunScanWritesMarkdownAndSkips(t *testing.T) {
+	root := t.TempDir()
+	pdfA := filepath.Join(root, "a.pdf")
+	pdfB := filepath.Join(root, "sub", "b.pdf")
+	os.MkdirAll(filepath.Dir(pdfB), 0o755)
+	os.WriteFile(pdfA, []byte("%PDF a"), 0o644)
+	os.WriteFile(pdfB, []byte("%PDF b"), 0o644)
+
+	// allBackend renvoie le même markdown pour chaque document, quel que soit
+	// le custom_id calculé par runScan : le test n'a pas à les deviner.
+	fb := allBackend{md: "Bonjour"}
+
+	sum, err := runScan(context.Background(), fb, root, options{}, scanOptions{}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runScan: %v", err)
+	}
+	if sum.discovered != 2 || sum.succeeded != 2 || sum.failed != 0 {
+		t.Fatalf("résumé = %+v", sum)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "a.md")); string(b) != "Bonjour\n" {
+		t.Fatalf("a.md = %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "sub", "b.md")); string(b) != "Bonjour\n" {
+		t.Fatalf("b.md = %q", b)
+	}
+
+	// Le journal doit avoir été supprimé.
+	if _, err := os.Stat(filepath.Join(root, ".pdf2md", "inflight.json")); !os.IsNotExist(err) {
+		t.Fatal("le journal aurait dû être supprimé")
+	}
+
+	// Second run : tout est à jour, rien n'est soumis.
+	sum2, err := runScan(context.Background(), fb, root, options{}, scanOptions{}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runScan 2: %v", err)
+	}
+	if sum2.submitted != 0 || sum2.skipped != 2 {
+		t.Fatalf("résumé 2 = %+v", sum2)
+	}
+}
+
+// allBackend implémente ocr.BatchBackend et renvoie le même markdown pour
+// chaque document, quel que soit le custom_id.
+type allBackend struct{ md string }
+
+func (allBackend) Convert(context.Context, string, ocr.Options) (ocr.Result, error) {
+	return ocr.Result{}, nil
+}
+func (allBackend) SubmitBatch(_ context.Context, jobs []ocr.Job, _ ocr.Options) (ocr.BatchHandle, error) {
+	mapping := map[string]string{}
+	for _, j := range jobs {
+		mapping[j.CustomID] = j.Path
+	}
+	return ocr.BatchHandle{JobID: "job", InputFileID: "in", OutputFileID: "out", Mapping: mapping}, nil
+}
+func (allBackend) PollBatch(context.Context, ocr.BatchHandle) (ocr.BatchStatus, error) {
+	return ocr.BatchStatus{State: ocr.BatchSuccess, OutputFileID: "out"}, nil
+}
+func (a allBackend) FetchResults(_ context.Context, h ocr.BatchHandle) ([]ocr.BatchResult, error) {
+	var out []ocr.BatchResult
+	for id := range h.Mapping {
+		out = append(out, ocr.BatchResult{CustomID: id, Result: ocr.Result{Markdown: a.md, Pages: 1}})
+	}
+	return out, nil
 }

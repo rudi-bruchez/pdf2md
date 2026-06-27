@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"time"
 
 	"pachadata.com/pdf2md/v2/internal/atomic"
+	"pachadata.com/pdf2md/v2/internal/batch"
 	"pachadata.com/pdf2md/v2/internal/clean"
 	"pachadata.com/pdf2md/v2/internal/discovery"
 	"pachadata.com/pdf2md/v2/internal/dotenv"
@@ -148,4 +150,137 @@ func runFile(ctx context.Context, b ocr.Backend, input string, opt options) erro
 	default:
 		return atomic.WriteFile(opt.out, []byte(md), 0o644)
 	}
+}
+
+type scanOptions struct {
+	excludeGlobs   []string
+	includeHidden  bool
+	followSymlinks bool
+	force          bool
+	dryRun         bool
+	maxItems       int
+	pollInterval   time.Duration
+}
+
+type summary struct {
+	discovered, skipped, submitted, succeeded, failed int
+}
+
+type pollFunc func(ctx context.Context, b ocr.BatchBackend, h ocr.BatchHandle, interval time.Duration) (ocr.BatchStatus, error)
+
+// pollUntilDone interroge le job jusqu'à un état terminal, avec un intervalle.
+func pollUntilDone(ctx context.Context, b ocr.BatchBackend, h ocr.BatchHandle, interval time.Duration) (ocr.BatchStatus, error) {
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	for {
+		st, err := b.PollBatch(ctx, h)
+		if err != nil {
+			return ocr.BatchStatus{}, err
+		}
+		if st.State != ocr.BatchRunning {
+			return st, nil
+		}
+		select {
+		case <-ctx.Done():
+			return ocr.BatchStatus{}, ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+// runScan découvre, classe, soumet par lots, poll, récupère, écrit les .md.
+func runScan(ctx context.Context, b ocr.BatchBackend, root string, opt options, sopt scanOptions, poll pollFunc) (summary, error) {
+	var sum summary
+
+	pdfs, err := discovery.Walk(root, discovery.Options{
+		ExcludeGlobs:   sopt.excludeGlobs,
+		IncludeHidden:  sopt.includeHidden,
+		FollowSymlinks: sopt.followSymlinks,
+	})
+	if err != nil {
+		return sum, err
+	}
+	sum.discovered = len(pdfs)
+
+	var todo []string
+	for _, p := range pdfs {
+		if sopt.force {
+			todo = append(todo, p)
+			continue
+		}
+		need, err := discovery.NeedsProcessing(p)
+		if err != nil {
+			return sum, err
+		}
+		if need {
+			todo = append(todo, p)
+		} else {
+			sum.skipped++
+		}
+	}
+
+	if sopt.dryRun || len(todo) == 0 {
+		return sum, nil
+	}
+
+	jobs := batch.PlanJobs(root, todo)
+	for _, chunk := range batch.Chunk(jobs, sopt.maxItems) {
+		h, err := b.SubmitBatch(ctx, chunk, ocrOptions(opt))
+		if err != nil {
+			return sum, err
+		}
+		sum.submitted += len(chunk)
+
+		jr := batch.Journal{ToolVersion: version, Model: opt.model, BaseURL: opt.baseURL, Jobs: []ocr.BatchHandle{h}}
+		if err := batch.Save(root, jr); err != nil {
+			return sum, err
+		}
+
+		st, err := poll(ctx, b, h, sopt.pollInterval)
+		if err != nil {
+			return sum, err
+		}
+		if st.State != ocr.BatchSuccess {
+			return sum, fmt.Errorf("job batch %s en échec (%s)", h.JobID, st.State)
+		}
+		h.OutputFileID = st.OutputFileID
+
+		s, f, err := writeResults(ctx, b, h, opt)
+		if err != nil {
+			return sum, err
+		}
+		sum.succeeded += s
+		sum.failed += f
+
+		if err := batch.Remove(root); err != nil {
+			return sum, err
+		}
+	}
+	return sum, nil
+}
+
+// writeResults récupère les résultats d'un lot et écrit les .md voisins.
+func writeResults(ctx context.Context, b ocr.BatchBackend, h ocr.BatchHandle, opt options) (succeeded, failed int, err error) {
+	results, err := b.FetchResults(ctx, h)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, r := range results {
+		path, ok := h.Mapping[r.CustomID]
+		if !ok {
+			failed++
+			continue
+		}
+		if r.Err != "" {
+			failed++
+			continue
+		}
+		md := clean.Render([]string{r.Result.Markdown}, opt.raw)
+		if err := atomic.WriteFile(discovery.MarkdownPath(path), []byte(md), 0o644); err != nil {
+			return succeeded, failed, err
+		}
+		succeeded++
+	}
+	return succeeded, failed, nil
 }
