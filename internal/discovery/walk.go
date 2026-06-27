@@ -85,6 +85,16 @@ func MarkdownPath(pdfPath string) string {
 	return strings.TrimSuffix(pdfPath, filepath.Ext(pdfPath)) + ".md"
 }
 
+// SidecarPath renvoie le chemin du sidecar .ocr.json voisin d'un PDF.
+func SidecarPath(pdfPath string) string {
+	return strings.TrimSuffix(pdfPath, filepath.Ext(pdfPath)) + ".ocr.json"
+}
+
+// ErrorPath renvoie le chemin du fichier de diagnostic .ocr.err.txt voisin d'un PDF.
+func ErrorPath(pdfPath string) string {
+	return strings.TrimSuffix(pdfPath, filepath.Ext(pdfPath)) + ".ocr.err.txt"
+}
+
 // NeedsProcessing applique la règle make : à traiter sauf si le .md voisin
 // existe, est non vide, et n'est pas plus ancien que le PDF.
 func NeedsProcessing(pdfPath string) (bool, error) {

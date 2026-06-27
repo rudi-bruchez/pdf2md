@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -23,6 +24,7 @@ import (
 	"pachadata.com/pdf2md/v2/internal/discovery"
 	"pachadata.com/pdf2md/v2/internal/dotenv"
 	"pachadata.com/pdf2md/v2/internal/ocr"
+	"pachadata.com/pdf2md/v2/internal/sidecar"
 )
 
 const version = "0.0.0-dev"
@@ -38,9 +40,10 @@ type options struct {
 	env         string // chemin du .env à charger
 	tableFormat string // format des tableaux OCR (vide = markdown)
 	logFormat   string // text | json (défaut text)
-	raw         bool   // ne pas nettoyer le texte OCR
-	quiet       bool   // silence des messages de progression sur stderr
-	showVersion bool   // afficher la version et quitter
+	raw          bool   // ne pas nettoyer le texte OCR
+	quiet        bool   // silence des messages de progression sur stderr
+	showVersion  bool   // afficher la version et quitter
+	writeSidecar bool   // écrire un sidecar .ocr.json à côté de chaque PDF réussi
 }
 
 func main() {
@@ -141,6 +144,7 @@ func parseFileFlags(args []string) (options, string, error) {
 	fs.BoolVar(&opt.quiet, "quiet", false, "silence des messages de progression")
 	fs.BoolVar(&opt.quiet, "q", false, "alias de --quiet")
 	fs.BoolVar(&opt.showVersion, "version", false, "afficher la version et quitter")
+	fs.BoolVar(&opt.writeSidecar, "write-sidecar-json", false, "écrire un sidecar .ocr.json à côté de chaque PDF réussi")
 	if err := fs.Parse(args); err != nil {
 		return opt, "", err
 	}
@@ -168,6 +172,7 @@ func parseScanFlags(sub string, args []string) (options, scanOptions, string, er
 	fs.BoolVar(&opt.raw, "raw", false, "ne pas nettoyer le texte OCR")
 	fs.BoolVar(&opt.quiet, "quiet", false, "silence des messages de progression")
 	fs.BoolVar(&opt.quiet, "q", false, "alias de --quiet")
+	fs.BoolVar(&opt.writeSidecar, "write-sidecar-json", false, "écrire un sidecar .ocr.json à côté de chaque PDF réussi")
 	if sub == "scan" {
 		fs.Var(&excludes, "exclude-glob", "motif d'exclusion, répétable")
 		fs.BoolVar(&sopt.includeHidden, "include-hidden", false, "inclure les fichiers cachés")
@@ -267,6 +272,30 @@ func buildBackend(opt options) (ocr.Backend, error) {
 	})
 }
 
+// writeSidecarFile écrit le sidecar .ocr.json à côté du PDF source.
+func writeSidecarFile(pdfPath string, res ocr.Result, model string) error {
+	data, err := sidecar.JSON(res, model, pdfPath)
+	if err != nil {
+		return err
+	}
+	return atomic.WriteFile(discovery.SidecarPath(pdfPath), data, 0o644)
+}
+
+// writeErrorFile écrit un diagnostic d'échec à côté du PDF (best-effort).
+func writeErrorFile(pdfPath, msg string) {
+	content := fmt.Sprintf("source: %s\nerreur: %s\n", pdfPath, msg)
+	if err := atomic.WriteFile(discovery.ErrorPath(pdfPath), []byte(content), 0o644); err != nil {
+		slog.Warn("écriture .ocr.err.txt impossible", "path", discovery.ErrorPath(pdfPath), "err", err)
+	}
+}
+
+// removeStaleError supprime un .ocr.err.txt périmé après un succès (best-effort).
+func removeStaleError(pdfPath string) {
+	if err := os.Remove(discovery.ErrorPath(pdfPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("suppression .ocr.err.txt impossible", "path", discovery.ErrorPath(pdfPath), "err", err)
+	}
+}
+
 // ocrOptions traduit les flags CLI en options OCR.
 func ocrOptions(opt options) ocr.Options {
 	tf := opt.tableFormat
@@ -292,13 +321,24 @@ func runFile(ctx context.Context, b ocr.Backend, input string, opt options) erro
 
 	switch opt.out {
 	case "-":
-		_, err := os.Stdout.WriteString(md)
-		return err
+		if _, err := os.Stdout.WriteString(md); err != nil {
+			return err
+		}
 	case "":
-		return atomic.WriteFile(discovery.MarkdownPath(input), []byte(md), 0o644)
+		if err := atomic.WriteFile(discovery.MarkdownPath(input), []byte(md), 0o644); err != nil {
+			return err
+		}
 	default:
-		return atomic.WriteFile(opt.out, []byte(md), 0o644)
+		if err := atomic.WriteFile(opt.out, []byte(md), 0o644); err != nil {
+			return err
+		}
 	}
+	if opt.writeSidecar {
+		if err := writeSidecarFile(input, res, opt.model); err != nil {
+			return fmt.Errorf("sidecar de %s : %w", input, err)
+		}
+	}
+	return nil
 }
 
 type scanOptions struct {
@@ -493,6 +533,7 @@ func writeResults(ctx context.Context, b ocr.BatchBackend, h ocr.BatchHandle, op
 			continue
 		}
 		if r.Err != "" {
+			writeErrorFile(path, r.Err)
 			failed++
 			continue
 		}
@@ -500,6 +541,12 @@ func writeResults(ctx context.Context, b ocr.BatchBackend, h ocr.BatchHandle, op
 		if err := atomic.WriteFile(discovery.MarkdownPath(path), []byte(md), 0o644); err != nil {
 			return succeeded, failed, err
 		}
+		if opt.writeSidecar {
+			if err := writeSidecarFile(path, r.Result, opt.model); err != nil {
+				return succeeded, failed, err
+			}
+		}
+		removeStaleError(path)
 		succeeded++
 	}
 	return succeeded, failed, nil

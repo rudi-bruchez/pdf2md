@@ -228,6 +228,69 @@ func TestRunScanSplitsByBytes(t *testing.T) {
 	}
 }
 
+// mixedBatch renvoie un résultat ou une erreur par custom_id.
+type mixedBatch struct {
+	results map[string]ocr.BatchResult
+}
+
+func (mixedBatch) Convert(context.Context, string, ocr.Options) (ocr.Result, error) {
+	return ocr.Result{}, nil
+}
+func (mixedBatch) SubmitBatch(_ context.Context, jobs []ocr.Job, _ ocr.Options) (ocr.BatchHandle, error) {
+	mapping := map[string]string{}
+	for _, j := range jobs {
+		mapping[j.CustomID] = j.Path
+	}
+	return ocr.BatchHandle{JobID: "j", OutputFileID: "o", Mapping: mapping}, nil
+}
+func (mixedBatch) PollBatch(context.Context, ocr.BatchHandle) (ocr.BatchStatus, error) {
+	return ocr.BatchStatus{State: ocr.BatchSuccess, OutputFileID: "o"}, nil
+}
+func (f mixedBatch) FetchResults(_ context.Context, h ocr.BatchHandle) ([]ocr.BatchResult, error) {
+	var out []ocr.BatchResult
+	for id := range h.Mapping {
+		out = append(out, f.results[id])
+	}
+	return out, nil
+}
+
+func TestRunScanSidecarAndErrorFile(t *testing.T) {
+	root := t.TempDir()
+	good := filepath.Join(root, "good.pdf")
+	bad := filepath.Join(root, "bad.pdf")
+	os.WriteFile(good, []byte("%PDF good"), 0o644)
+	os.WriteFile(bad, []byte("%PDF bad"), 0o644)
+	// Diagnostic périmé à supprimer au succès de good.
+	os.WriteFile(filepath.Join(root, "good.ocr.err.txt"), []byte("ancien"), 0o644)
+
+	goodID := batch.CustomID(root, good)
+	badID := batch.CustomID(root, bad)
+	fb := mixedBatch{results: map[string]ocr.BatchResult{
+		goodID: {CustomID: goodID, Result: ocr.Result{Markdown: "OK", PageCount: 1, Pages: []ocr.Page{{Index: 0, Markdown: "OK"}}}},
+		badID:  {CustomID: badID, Err: "boom"},
+	}}
+
+	sum, err := runScan(context.Background(), fb, root, options{writeSidecar: true, model: "mistral-ocr-latest"}, scanOptions{}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runScan: %v", err)
+	}
+	if sum.succeeded != 1 || sum.failed != 1 {
+		t.Fatalf("résumé = %+v", sum)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "good.md")); string(b) != "OK\n" {
+		t.Fatalf("good.md = %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(root, "good.ocr.json")); err != nil {
+		t.Errorf("sidecar good.ocr.json manquant : %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "good.ocr.err.txt")); !os.IsNotExist(err) {
+		t.Errorf("good.ocr.err.txt aurait dû être supprimé")
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "bad.ocr.err.txt")); len(b) == 0 {
+		t.Errorf("bad.ocr.err.txt manquant ou vide")
+	}
+}
+
 func TestRunScanImplicitResumeDoesNotResubmit(t *testing.T) {
 	root := t.TempDir()
 	pdf := filepath.Join(root, "a.pdf")
