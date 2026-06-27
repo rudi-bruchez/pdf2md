@@ -30,17 +30,6 @@ func TestPlanJobsPreservesOrder(t *testing.T) {
 	}
 }
 
-func TestChunk(t *testing.T) {
-	jobs := PlanJobs("/root", []string{"/root/1.pdf", "/root/2.pdf", "/root/3.pdf"})
-	chunks := Chunk(jobs, 2)
-	if len(chunks) != 2 || len(chunks[0]) != 2 || len(chunks[1]) != 1 {
-		t.Fatalf("chunks = %v", chunks)
-	}
-	if one := Chunk(jobs, 0); len(one) != 1 || len(one[0]) != 3 {
-		t.Fatalf("maxItems=0 devrait donner un seul lot : %v", one)
-	}
-}
-
 func TestEstimateLineBytes(t *testing.T) {
 	// base64 ≈ 4*ceil(n/3) + surcoût fixe (512).
 	if got := EstimateLineBytes(0); got != 512 {

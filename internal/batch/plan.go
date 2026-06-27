@@ -29,22 +29,6 @@ func PlanJobs(root string, pdfPaths []string) []ocr.Job {
 	return jobs
 }
 
-// Chunk découpe en lots d'au plus maxItems. maxItems <= 0 => un seul lot.
-func Chunk(jobs []ocr.Job, maxItems int) [][]ocr.Job {
-	if maxItems <= 0 || len(jobs) <= maxItems {
-		return [][]ocr.Job{jobs}
-	}
-	var chunks [][]ocr.Job
-	for i := 0; i < len(jobs); i += maxItems {
-		end := i + maxItems
-		if end > len(jobs) {
-			end = len(jobs)
-		}
-		chunks = append(chunks, jobs[i:end])
-	}
-	return chunks
-}
-
 // jsonlOverheadBytes majore l'enveloppe JSON d'une ligne batch (custom_id, body,
 // préfixe data-URI, modèle, table_format). Conservateur.
 const jsonlOverheadBytes = 512

@@ -179,6 +179,33 @@ func (r *recordingBatch) SubmitBatch(ctx context.Context, jobs []ocr.Job, opt oc
 	return r.allBackend.SubmitBatch(ctx, jobs, opt)
 }
 
+func TestRunScanSplitsByBytes(t *testing.T) {
+	root := t.TempDir()
+	a := filepath.Join(root, "a.pdf")
+	b := filepath.Join(root, "b.pdf")
+	os.WriteFile(a, make([]byte, 1000), 0o644) // ligne estimée 1848 chacun
+	os.WriteFile(b, make([]byte, 1000), 0o644)
+
+	rb := &recordingBatch{allBackend: allBackend{md: "X"}}
+	// budget 2500 : a seul tient, a+b dépasse -> 2 lots -> 2 SubmitBatch.
+	sum, err := runScan(context.Background(), rb, root, options{}, scanOptions{maxBytes: 2500}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runScan: %v", err)
+	}
+	if len(rb.submitted) != 2 {
+		t.Fatalf("SubmitBatch appelé %d fois, attendu 2 (deux lots bornés par taille)", len(rb.submitted))
+	}
+	if sum.succeeded != 2 {
+		t.Fatalf("résumé = %+v", sum)
+	}
+	for _, p := range []string{a, b} {
+		md := p[:len(p)-len(".pdf")] + ".md"
+		if c, _ := os.ReadFile(md); string(c) != "X\n" {
+			t.Fatalf("%s = %q", md, c)
+		}
+	}
+}
+
 func TestRunScanImplicitResumeDoesNotResubmit(t *testing.T) {
 	root := t.TempDir()
 	pdf := filepath.Join(root, "a.pdf")

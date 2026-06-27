@@ -167,7 +167,7 @@ func parseScanFlags(sub string, args []string) (options, scanOptions, string, er
 		fs.IntVar(&sopt.maxItems, "max-batch-items", 0, "taille max d'un lot (0 = illimité)")
 		fs.DurationVar(&sopt.pollInterval, "poll-interval", 10*time.Second, "fréquence de poll des jobs")
 		fs.StringVar(&opt.tableFormat, "table-format", "markdown", "format des tableaux (markdown par défaut)")
-		fs.IntVar(&sopt.maxBytes, "max-batch-bytes", 0, "taille max approximative du JSONL (non appliqué en P0)")
+		fs.IntVar(&sopt.maxBytes, "max-batch-bytes", 100_000_000, "taille max approximative du JSONL d'un lot, en octets (0 = illimité)")
 	}
 	if err := fs.Parse(args); err != nil {
 		return opt, sopt, "", err
@@ -276,7 +276,7 @@ type scanOptions struct {
 	force          bool
 	dryRun         bool
 	maxItems       int
-	maxBytes       int           // parsé mais non appliqué en P0 (réservé pour la segmentation future)
+	maxBytes       int           // borne de taille approximative du JSONL d'un lot (octets) ; 0 = illimité
 	pollInterval   time.Duration
 }
 
@@ -413,7 +413,7 @@ func runScan(ctx context.Context, b ocr.BatchBackend, root string, opt options, 
 	}
 
 	jobs := batch.PlanJobs(root, todo)
-	for _, chunk := range batch.Chunk(jobs, sopt.maxItems) {
+	for _, chunk := range batch.ChunkBySize(jobs, sopt.maxItems, sopt.maxBytes) {
 		h, err := b.SubmitBatch(ctx, chunk, ocrOptions(opt))
 		if err != nil {
 			return sum, err
