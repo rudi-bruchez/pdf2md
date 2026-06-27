@@ -39,9 +39,10 @@ type Job struct {
 
 // BatchHandle référence un job batch soumis et son mapping custom_id -> chemin.
 type BatchHandle struct {
-	JobID       string
-	InputFileID string
-	Mapping     map[string]string
+	JobID        string
+	InputFileID  string
+	OutputFileID string
+	Mapping      map[string]string
 }
 
 // BatchState est l'état terminal ou non d'un job batch.

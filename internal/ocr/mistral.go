@@ -1,14 +1,17 @@
 package ocr
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 )
@@ -160,4 +163,183 @@ func snippet(b []byte) string {
 		return string(b[:max])
 	}
 	return string(b)
+}
+
+// SubmitBatch construit le JSONL, l'uploade (purpose=batch), puis crée le job.
+func (m *mistral) SubmitBatch(ctx context.Context, jobs []Job, opt Options) (BatchHandle, error) {
+	mapping := make(map[string]string, len(jobs))
+	jsonl, err := buildJSONL(jobs, opt, mapping)
+	if err != nil {
+		return BatchHandle{}, err
+	}
+	fileID, err := m.uploadBatchFile(ctx, jsonl)
+	if err != nil {
+		return BatchHandle{}, err
+	}
+	model := opt.Model
+	if model == "" {
+		model = "mistral-ocr-latest"
+	}
+	createBody, _ := json.Marshal(map[string]any{
+		"input_files": []string{fileID},
+		"endpoint":    "/v1/ocr",
+		"model":       model,
+	})
+	respBytes, err := m.doJSON(ctx, http.MethodPost, "/v1/batch/jobs", createBody)
+	if err != nil {
+		return BatchHandle{}, err
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(respBytes, &created); err != nil {
+		return BatchHandle{}, fmt.Errorf("décodage création job : %w", err)
+	}
+	return BatchHandle{JobID: created.ID, InputFileID: fileID, Mapping: mapping}, nil
+}
+
+// buildJSONL écrit une ligne {custom_id, body} par job, dans l'ordre des jobs,
+// et remplit mapping custom_id -> chemin. Déterministe.
+func buildJSONL(jobs []Job, opt Options, mapping map[string]string) ([]byte, error) {
+	var buf bytes.Buffer
+	for _, j := range jobs {
+		uri, err := dataURI(j.Path)
+		if err != nil {
+			return nil, err
+		}
+		line, err := json.Marshal(map[string]any{
+			"custom_id": j.CustomID,
+			"body":      ocrRequestBody(uri, opt),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("encodage ligne JSONL : %w", err)
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+		mapping[j.CustomID] = j.Path
+	}
+	return buf.Bytes(), nil
+}
+
+func (m *mistral) uploadBatchFile(ctx context.Context, jsonl []byte) (string, error) {
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	if err := mw.WriteField("purpose", "batch"); err != nil {
+		return "", err
+	}
+	fw, err := mw.CreateFormFile("file", "batch.jsonl")
+	if err != nil {
+		return "", err
+	}
+	if _, err := fw.Write(jsonl); err != nil {
+		return "", err
+	}
+	if err := mw.Close(); err != nil {
+		return "", err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.baseURL+"/v1/files", &body)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+m.apiKey)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("User-Agent", m.ua)
+
+	resp, err := m.http.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("upload batch : %w", err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode/100 != 2 {
+		return "", fmt.Errorf("upload batch : HTTP %d : %s", resp.StatusCode, snippet(out))
+	}
+	var f struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(out, &f); err != nil {
+		return "", fmt.Errorf("décodage upload : %w", err)
+	}
+	return f.ID, nil
+}
+
+// PollBatch interroge l'état d'un job batch.
+func (m *mistral) PollBatch(ctx context.Context, h BatchHandle) (BatchStatus, error) {
+	respBytes, err := m.doJSON(ctx, http.MethodGet, "/v1/batch/jobs/"+h.JobID, nil)
+	if err != nil {
+		return BatchStatus{}, err
+	}
+	var job struct {
+		Status     string `json:"status"`
+		OutputFile string `json:"output_file"`
+		ErrorFile  string `json:"error_file"`
+	}
+	if err := json.Unmarshal(respBytes, &job); err != nil {
+		return BatchStatus{}, fmt.Errorf("décodage statut job : %w", err)
+	}
+	st := BatchStatus{OutputFileID: job.OutputFile, ErrorFileID: job.ErrorFile}
+	switch job.Status {
+	case "QUEUED", "RUNNING":
+		st.State = BatchRunning
+	case "SUCCESS":
+		st.State = BatchSuccess
+	default:
+		st.State = BatchFailed
+	}
+	return st, nil
+}
+
+// FetchResults récupère et décode la sortie JSONL d'un job batch terminé.
+func (m *mistral) FetchResults(ctx context.Context, h BatchHandle) ([]BatchResult, error) {
+	respBytes, err := m.doJSON(ctx, http.MethodGet, "/v1/files/"+h.OutputFileID+"/content", nil)
+	if err != nil {
+		return nil, err
+	}
+	return parseBatchOutput(respBytes)
+}
+
+// parseBatchOutput décode chaque ligne de la sortie JSONL d'un job batch.
+func parseBatchOutput(jsonl []byte) ([]BatchResult, error) {
+	var out []BatchResult
+	sc := bufio.NewScanner(bytes.NewReader(jsonl))
+	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var rec struct {
+			CustomID string `json:"custom_id"`
+			Error    *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			Response *struct {
+				StatusCode int         `json:"status_code"`
+				Body       ocrResponse `json:"body"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			return nil, fmt.Errorf("décodage ligne de sortie batch : %w", err)
+		}
+		br := BatchResult{CustomID: rec.CustomID}
+		switch {
+		case rec.Error != nil:
+			br.Err = rec.Error.Message
+		case rec.Response != nil && rec.Response.StatusCode/100 == 2:
+			br.Result = resultFromOCR(rec.Response.Body)
+		default:
+			br.Err = "réponse batch sans corps exploitable"
+		}
+		out = append(out, br)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("lecture sortie batch : %w", err)
+	}
+	return out, nil
+}
+
+// sortJobs trie les jobs par custom_id pour un ordre stable.
+func sortJobs(jobs []Job) {
+	sort.Slice(jobs, func(i, j int) bool { return jobs[i].CustomID < jobs[j].CustomID })
 }
