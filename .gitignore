@@ -30,3 +30,12 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Binaire compilé pdf2md
+/pdf2md
+
+# État transitoire de reprise batch
+.pdf2md/
+
+# Copies locales de la doc Mistral (reproductibles depuis les URLs listées dans la spec)
+specs/mistral/*.html
