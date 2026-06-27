@@ -30,7 +30,9 @@ func PlanJobs(root string, pdfPaths []string) []ocr.Job {
 }
 
 // jsonlOverheadBytes majore l'enveloppe JSON d'une ligne batch (custom_id, body,
-// préfixe data-URI, modèle, table_format). Conservateur.
+// préfixe data-URI, modèle, table_format). Marge volontaire : l'enveloppe réelle
+// est d'environ 210 octets, on garde ~2x pour absorber un modèle ou des options
+// plus longs et rester conservateur (surestimer plutôt que sous-estimer).
 const jsonlOverheadBytes = 512
 
 // EstimateLineBytes estime la taille de la ligne JSONL d'un document à partir de
@@ -69,8 +71,10 @@ func ChunkBySize(jobs []ocr.Job, maxItems int, maxBytes int) [][]ocr.Job {
 	return chunks
 }
 
-// fileSize renvoie la taille du fichier, ou 0 s'il est illisible : dans ce cas le
-// document sera de toute façon mis en échec à la soumission (lecture du PDF).
+// fileSize renvoie la taille du fichier, ou 0 s'il est illisible. Le 0 ne sert
+// qu'au placement dans un lot ; un fichier réellement illisible fera échouer la
+// soumission du lot à la lecture du PDF (et donc le run), comportement hérité du
+// P0, non isolé par document.
 func fileSize(path string) int64 {
 	info, err := os.Stat(path)
 	if err != nil {
