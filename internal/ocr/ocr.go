@@ -1,0 +1,81 @@
+// Package ocr définit l'abstraction backend (par document et, en option, par
+// lot batch) et ses types partagés. Une seule implémentation existe en P0
+// (Mistral), mais l'interface est le point d'extension pour d'autres clients.
+package ocr
+
+import (
+	"context"
+	"net/http"
+)
+
+// Result est la sortie OCR d'un document : du markdown et le nombre de pages.
+type Result struct {
+	Markdown string
+	Pages    int
+}
+
+// Options porte les paramètres de rendu influents.
+type Options struct {
+	Model         string
+	TableFormat   string // "markdown" par défaut
+	IncludeImages bool   // include_image_base64
+	Pages         string // sous-ensemble de pages (P1)
+	Raw           bool   // ne pas nettoyer
+}
+
+// Config configure un client backend.
+type Config struct {
+	APIKey    string
+	BaseURL   string
+	UserAgent string
+	HTTP      *http.Client // injectable pour les tests ; nil = client par défaut
+}
+
+// Job associe un identifiant stable à un chemin PDF pour le mode batch.
+type Job struct {
+	CustomID string
+	Path     string
+}
+
+// BatchHandle référence un job batch soumis et son mapping custom_id -> chemin.
+type BatchHandle struct {
+	JobID       string
+	InputFileID string
+	Mapping     map[string]string
+}
+
+// BatchState est l'état terminal ou non d'un job batch.
+type BatchState string
+
+const (
+	BatchRunning BatchState = "running"
+	BatchSuccess BatchState = "success"
+	BatchFailed  BatchState = "failed"
+)
+
+// BatchStatus est le résultat d'un poll.
+type BatchStatus struct {
+	State        BatchState
+	OutputFileID string
+	ErrorFileID  string
+}
+
+// BatchResult rattache une ligne de sortie à son document d'origine.
+type BatchResult struct {
+	CustomID string
+	Result   Result
+	Err      string // non vide si ce document a échoué
+}
+
+// Backend convertit un document en markdown.
+type Backend interface {
+	Convert(ctx context.Context, path string, opt Options) (Result, error)
+}
+
+// BatchBackend ajoute la capacité de traiter un lot de documents.
+type BatchBackend interface {
+	Backend
+	SubmitBatch(ctx context.Context, jobs []Job, opt Options) (BatchHandle, error)
+	PollBatch(ctx context.Context, h BatchHandle) (BatchStatus, error)
+	FetchResults(ctx context.Context, h BatchHandle) ([]BatchResult, error)
+}
