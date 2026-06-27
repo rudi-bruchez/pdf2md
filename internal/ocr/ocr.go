@@ -27,7 +27,7 @@ type Options struct {
 	Model         string
 	TableFormat   string // "markdown" par défaut
 	IncludeImages bool   // include_image_base64
-	Pages         string // sous-ensemble de pages (P1)
+	Pages         string // sous-ensemble de pages (ex. 1-10) ; mode fichier unique
 	Raw           bool   // ne pas nettoyer
 }
 

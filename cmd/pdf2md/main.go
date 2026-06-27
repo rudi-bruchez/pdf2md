@@ -124,7 +124,7 @@ func parseFileFlags(args []string) (options, string, error) {
 	fs.StringVar(&opt.out, "o", "", "chemin de sortie (- pour stdout) ; défaut : <fichier>.md à côté")
 	fs.StringVar(&opt.backend, "backend", "", "mistral (défaut)")
 	fs.StringVar(&opt.lang, "lang", "fra", "langue OCR du backend local (P1)")
-	fs.StringVar(&opt.pages, "pages", "", "sous-ensemble de pages (P1)")
+	fs.StringVar(&opt.pages, "pages", "", "sous-ensemble de pages (ex. 1-10, 3, 5-) ; mode fichier unique")
 	fs.StringVar(&opt.model, "model", "mistral-ocr-latest", "modèle OCR cloud")
 	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique)")
 	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")

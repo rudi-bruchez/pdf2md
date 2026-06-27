@@ -60,3 +60,14 @@ func TestMistralRegistered(t *testing.T) {
 		t.Fatalf("mistral non enregistré : %v", err)
 	}
 }
+
+func TestOCRRequestBodyPages(t *testing.T) {
+	withPages := ocrRequestBody("data:application/pdf;base64,AAA", Options{Pages: "1-3"})
+	if withPages["pages"] != "1-3" {
+		t.Errorf("pages = %v, attendu \"1-3\"", withPages["pages"])
+	}
+	noPages := ocrRequestBody("data:application/pdf;base64,AAA", Options{})
+	if _, present := noPages["pages"]; present {
+		t.Error("pages ne devrait pas être présent quand la valeur est vide")
+	}
+}
