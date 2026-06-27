@@ -272,8 +272,14 @@ Normalisation avancée (activée par défaut, désactivable par `--raw`) :
 - fusion prudente des paragraphes cassés artificiellement.
 
 Ces corrections doivent rester conservatrices pour ne pas détériorer tableaux, citations,
-références ou textes académiques. Implémentation de référence à reprendre de
-`pinakes/internal/convert/clean.go` (`cleanPDFText`).
+références ou textes académiques.
+
+Note sur la référence : `~/Sources/Repos/atelier/pinakes/internal/convert/clean.go` (`cleanPDFText`)
+existe et nettoie la sortie brute de `pdftotext`/`lit` (découpe par form-feed, strip
+en-têtes/pieds, rejoin de tous les paragraphes). Elle convient au backend local liteparse (P1),
+pas au chemin Mistral : appliquée à du Markdown déjà structuré, sa re-jointure agressive écraserait
+tableaux, listes et titres. Le paquet `internal/clean` du chemin Mistral reste donc minimal et
+conservateur ; seule l'idée de dé-césure en fin de ligne est empruntée.
 
 Tableaux : `table_format=markdown` par défaut. Un tableau syntaxiquement invalide est conservé tel
 quel (fidélité maximale), jamais réinventé.
@@ -373,7 +379,9 @@ P0 :
 
 P1 :
 
-- backend local liteparse (mode fichier unique, repli sans clé, exec `lit`) ;
+- backend local liteparse (mode fichier unique, repli sans clé, exec `lit`), à reprendre de
+  `~/Sources/Repos/atelier/pinakes/internal/convert/ocr.go` (`OCR`, `OCRAvailable`) et
+  `clean.go` (`cleanPDFText`) ;
 - conversion Markdown vers AsciiDoc, dans une spec dédiée à venir (forme à brainstormer : option
   `--to asciidoc` sur `pdf2md`, ou outil frère `md2adoc` réutilisable hors PDF ; comme l'OCR rend
   déjà du Markdown, l'AsciiDoc est une post-conversion déterministe en aval du nettoyage) ;
