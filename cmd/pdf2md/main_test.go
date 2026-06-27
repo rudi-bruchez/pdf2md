@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"pachadata.com/pdf2md/v2/internal/batch"
 	"pachadata.com/pdf2md/v2/internal/ocr"
 )
 
@@ -80,6 +81,39 @@ func TestRunScanWritesMarkdownAndSkips(t *testing.T) {
 	}
 	if sum2.submitted != 0 || sum2.skipped != 2 {
 		t.Fatalf("résumé 2 = %+v", sum2)
+	}
+}
+
+func TestRunResumeConsumesJournal(t *testing.T) {
+	root := t.TempDir()
+	pdf := filepath.Join(root, "a.pdf")
+	os.WriteFile(pdf, []byte("%PDF"), 0o644)
+
+	cid := batch.CustomID(root, pdf)
+	jr := batch.Journal{
+		ToolVersion: version,
+		Jobs: []ocr.BatchHandle{{
+			JobID: "job", InputFileID: "in", OutputFileID: "out",
+			Mapping: map[string]string{cid: pdf},
+		}},
+	}
+	if err := batch.Save(root, jr); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	fb := allBackend{md: "Repris"}
+	sum, err := runResume(context.Background(), fb, root, options{}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runResume: %v", err)
+	}
+	if sum.succeeded != 1 {
+		t.Fatalf("résumé = %+v", sum)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "a.md")); string(b) != "Repris\n" {
+		t.Fatalf("a.md = %q", b)
+	}
+	if _, err := os.Stat(batch.JournalPath(root)); !os.IsNotExist(err) {
+		t.Fatal("journal non supprimé après reprise")
 	}
 }
 

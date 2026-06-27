@@ -10,8 +10,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"time"
 
 	"pachadata.com/pdf2md/v2/internal/atomic"
@@ -26,15 +28,16 @@ const version = "0.0.0-dev"
 
 // options regroupe les valeurs des flags après parsing.
 type options struct {
-	out     string // fichier de sortie ; vide = <base>.md à côté du PDF
-	backend string // mistral | local ; vide = auto (mistral si clé, sinon local)
-	lang    string // langue OCR pour le backend local (format Tesseract)
-	pages   string // sous-ensemble de pages (ex. 1-10) ; vide = tout
-	model   string // modèle OCR du backend cloud
-	baseURL string // endpoint OCR (vide = API publique)
-	env     string // chemin du .env à charger
-	raw     bool   // ne pas nettoyer le texte OCR
-	quiet   bool   // silence des messages de progression sur stderr
+	out         string // fichier de sortie ; vide = <base>.md à côté du PDF
+	backend     string // mistral | local ; vide = auto (mistral si clé, sinon local)
+	lang        string // langue OCR pour le backend local (format Tesseract)
+	pages       string // sous-ensemble de pages (ex. 1-10) ; vide = tout
+	model       string // modèle OCR du backend cloud
+	baseURL     string // endpoint OCR (vide = API publique)
+	env         string // chemin du .env à charger
+	raw         bool   // ne pas nettoyer le texte OCR
+	quiet       bool   // silence des messages de progression sur stderr
+	showVersion bool   // afficher la version et quitter
 }
 
 func main() {
@@ -42,66 +45,166 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	if err := run(ctx, os.Args[1:]); err != nil {
+	code, err := dispatch(ctx, os.Args[1:])
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "pdf2md:", err)
-		os.Exit(1)
 	}
+	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("pdf2md", flag.ContinueOnError)
-	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage : pdf2md <fichier.pdf> [options]\n\n")
-		fmt.Fprintf(fs.Output(), "Convertit un PDF en markdown (OCR). Sortie sur stdout par défaut.\n\n")
-		fs.PrintDefaults()
+// dispatch route vers le mode fichier unique, scan ou resume, et renvoie le
+// code de sortie (0 succès, 1 erreur fatale, 2 succès partiel).
+func dispatch(ctx context.Context, args []string) (int, error) {
+	if len(args) > 0 && (args[0] == "scan" || args[0] == "resume") {
+		sub := args[0]
+		opt, sopt, root, err := parseScanFlags(sub, args[1:])
+		if err != nil {
+			return 1, err
+		}
+		if err := loadEnvAndStat(opt, root, true); err != nil {
+			return 1, err
+		}
+		backend, err := buildBackend(opt)
+		if err != nil {
+			return 1, err
+		}
+		bb, ok := backend.(ocr.BatchBackend)
+		if !ok {
+			return 1, fmt.Errorf("le backend %q ne supporte pas le mode batch", opt.backend)
+		}
+		var sum summary
+		if sub == "scan" {
+			sum, err = runScan(ctx, bb, root, opt, sopt, pollUntilDone)
+		} else {
+			sum, err = runResume(ctx, bb, root, opt, pollUntilDone)
+		}
+		if err != nil {
+			return 1, err
+		}
+		logSummary(sub, root, sum)
+		if sum.failed > 0 {
+			return 2, nil
+		}
+		return 0, nil
 	}
 
-	var (
-		opt         options
-		showVersion bool
-	)
-	fs.StringVar(&opt.out, "o", "", "écrire dans un fichier (défaut : stdout)")
-	fs.StringVar(&opt.backend, "backend", "", "mistral | local (défaut : auto)")
-	fs.StringVar(&opt.lang, "lang", "fra", "langue OCR du backend local (format Tesseract, ex. fra, fra+eng)")
-	fs.StringVar(&opt.pages, "pages", "", "sous-ensemble de pages (ex. 1-10, 3, 5-)")
-	fs.StringVar(&opt.model, "model", "mistral-ocr-latest", "modèle OCR du backend cloud")
-	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique) ; MISTRAL_BASE_URL équivalent")
-	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")
-	fs.BoolVar(&opt.raw, "raw", false, "ne pas nettoyer le texte OCR (pas de re-jointure/dé-césure)")
-	fs.BoolVar(&opt.quiet, "quiet", false, "silence des messages de progression sur stderr")
-	fs.BoolVar(&opt.quiet, "q", false, "alias de --quiet")
-	fs.BoolVar(&showVersion, "version", false, "afficher la version et quitter")
-
-	if err := fs.Parse(args); err != nil {
-		return err
+	// Mode fichier unique.
+	opt, input, err := parseFileFlags(args)
+	if err != nil {
+		return 1, err
 	}
-	if showVersion {
+	if opt.showVersion {
 		fmt.Println("pdf2md", version)
-		return nil
+		return 0, nil
 	}
+	if err := loadEnvAndStat(opt, input, false); err != nil {
+		return 1, err
+	}
+	backend, err := buildBackend(opt)
+	if err != nil {
+		return 1, err
+	}
+	if err := runFile(ctx, backend, input, opt); err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
 
+func parseFileFlags(args []string) (options, string, error) {
+	fs := flag.NewFlagSet("pdf2md", flag.ContinueOnError)
+	var opt options
+	fs.StringVar(&opt.out, "o", "", "chemin de sortie (- pour stdout) ; défaut : <fichier>.md à côté")
+	fs.StringVar(&opt.backend, "backend", "", "mistral (défaut)")
+	fs.StringVar(&opt.lang, "lang", "fra", "langue OCR du backend local (P1)")
+	fs.StringVar(&opt.pages, "pages", "", "sous-ensemble de pages (P1)")
+	fs.StringVar(&opt.model, "model", "mistral-ocr-latest", "modèle OCR cloud")
+	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique)")
+	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")
+	fs.BoolVar(&opt.raw, "raw", false, "ne pas nettoyer le texte OCR")
+	fs.BoolVar(&opt.quiet, "quiet", false, "silence des messages de progression")
+	fs.BoolVar(&opt.quiet, "q", false, "alias de --quiet")
+	fs.BoolVar(&opt.showVersion, "version", false, "afficher la version et quitter")
+	if err := fs.Parse(args); err != nil {
+		return opt, "", err
+	}
+	if opt.showVersion {
+		return opt, "", nil
+	}
 	rest := fs.Args()
 	if len(rest) != 1 {
 		fs.Usage()
-		return errors.New("attendu exactement un fichier PDF en argument")
+		return opt, "", errors.New("attendu exactement un fichier PDF en argument")
 	}
-	input := rest[0]
-	if _, err := os.Stat(input); err != nil {
-		return fmt.Errorf("fichier d'entrée : %w", err)
-	}
+	return opt, rest[0], nil
+}
 
-	// Secrets via .env : ne définit que les clés absentes de l'environnement
-	// réel ; fichier absent = no-op silencieux.
+func parseScanFlags(sub string, args []string) (options, scanOptions, string, error) {
+	fs := flag.NewFlagSet("pdf2md "+sub, flag.ContinueOnError)
+	var opt options
+	var sopt scanOptions
+	var excludes multiFlag
+	fs.StringVar(&opt.backend, "backend", "", "mistral (défaut)")
+	fs.StringVar(&opt.model, "model", "mistral-ocr-latest", "modèle OCR cloud")
+	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique)")
+	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")
+	fs.BoolVar(&opt.raw, "raw", false, "ne pas nettoyer le texte OCR")
+	fs.BoolVar(&opt.quiet, "quiet", false, "silence des messages de progression")
+	fs.BoolVar(&opt.quiet, "q", false, "alias de --quiet")
+	if sub == "scan" {
+		fs.Var(&excludes, "exclude-glob", "motif d'exclusion, répétable")
+		fs.BoolVar(&sopt.includeHidden, "include-hidden", false, "inclure les fichiers cachés")
+		fs.BoolVar(&sopt.followSymlinks, "follow-symlinks", false, "suivre les liens symboliques")
+		fs.BoolVar(&sopt.force, "force", false, "retraiter même si à jour")
+		fs.BoolVar(&sopt.dryRun, "dry-run", false, "planifier sans soumettre")
+		fs.IntVar(&sopt.maxItems, "max-batch-items", 0, "taille max d'un lot (0 = illimité)")
+		fs.DurationVar(&sopt.pollInterval, "poll-interval", 10*time.Second, "fréquence de poll des jobs")
+	}
+	if err := fs.Parse(args); err != nil {
+		return opt, sopt, "", err
+	}
+	sopt.excludeGlobs = excludes
+	rest := fs.Args()
+	if len(rest) != 1 {
+		fs.Usage()
+		return opt, sopt, "", fmt.Errorf("usage : pdf2md %s <répertoire>", sub)
+	}
+	return opt, sopt, rest[0], nil
+}
+
+// multiFlag accumule les occurrences répétées d'un flag string.
+type multiFlag []string
+
+func (m *multiFlag) String() string { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error {
+	*m = append(*m, v)
+	return nil
+}
+
+// loadEnvAndStat charge le .env et vérifie que la cible existe. dir indique si
+// la cible doit être un répertoire.
+func loadEnvAndStat(opt options, target string, dir bool) error {
+	info, err := os.Stat(target)
+	if err != nil {
+		return fmt.Errorf("cible : %w", err)
+	}
+	if dir && !info.IsDir() {
+		return fmt.Errorf("%s n'est pas un répertoire", target)
+	}
+	if !dir && info.IsDir() {
+		return fmt.Errorf("%s est un répertoire (utiliser scan)", target)
+	}
 	if err := dotenv.Load(opt.env); err != nil {
 		return fmt.Errorf("chargement de %s : %w", opt.env, err)
 	}
+	return nil
+}
 
-	// Construit le backend OCR (P0 : mistral).
-	backend, err := buildBackend(opt)
-	if err != nil {
-		return err
-	}
-	return runFile(ctx, backend, input, opt)
+// logSummary écrit le résumé final sur stderr sauf si --quiet.
+func logSummary(mode, root string, sum summary) {
+	slog.Info("run_summary",
+		"mode", mode, "root", root,
+		"discovered", sum.discovered, "skipped", sum.skipped,
+		"submitted", sum.submitted, "succeeded", sum.succeeded, "failed", sum.failed)
 }
 
 // buildBackend construit le backend OCR demandé à partir des options et de
@@ -189,9 +292,55 @@ func pollUntilDone(ctx context.Context, b ocr.BatchBackend, h ocr.BatchHandle, i
 	}
 }
 
+// runResume relit le journal des jobs en vol, les termine, écrit les .md
+// manquants, puis supprime le journal.
+func runResume(ctx context.Context, b ocr.BatchBackend, root string, opt options, poll pollFunc) (summary, error) {
+	var sum summary
+	jr, ok, err := batch.Load(root)
+	if err != nil {
+		return sum, err
+	}
+	if !ok {
+		return sum, nil // rien à reprendre
+	}
+	for _, h := range jr.Jobs {
+		st, err := poll(ctx, b, h, 0)
+		if err != nil {
+			return sum, err
+		}
+		if st.State != ocr.BatchSuccess {
+			return sum, fmt.Errorf("reprise : job %s en échec (%s)", h.JobID, st.State)
+		}
+		if st.OutputFileID != "" {
+			h.OutputFileID = st.OutputFileID
+		}
+		s, f, err := writeResults(ctx, b, h, opt)
+		if err != nil {
+			return sum, err
+		}
+		sum.succeeded += s
+		sum.failed += f
+	}
+	if err := batch.Remove(root); err != nil {
+		return sum, err
+	}
+	return sum, nil
+}
+
 // runScan découvre, classe, soumet par lots, poll, récupère, écrit les .md.
 func runScan(ctx context.Context, b ocr.BatchBackend, root string, opt options, sopt scanOptions, poll pollFunc) (summary, error) {
 	var sum summary
+
+	if !sopt.force {
+		if _, ok, _ := batch.Load(root); ok {
+			rs, err := runResume(ctx, b, root, opt, poll)
+			if err != nil {
+				return sum, err
+			}
+			sum.succeeded += rs.succeeded
+			sum.failed += rs.failed
+		}
+	}
 
 	pdfs, err := discovery.Walk(root, discovery.Options{
 		ExcludeGlobs:   sopt.excludeGlobs,
