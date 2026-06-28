@@ -22,6 +22,7 @@ type scanOptions struct {
 	dryRun         bool
 	maxItems       int
 	maxBytes       int // borne de taille approximative du JSONL d'un lot (octets) ; 0 = illimité
+	concurrency    int // nombre max de lots traités concurremment ; <= 0 = séquentiel
 	pollInterval   time.Duration
 }
 

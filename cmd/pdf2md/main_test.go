@@ -346,3 +346,20 @@ func TestRunScanImplicitResumeDoesNotResubmit(t *testing.T) {
 		t.Fatalf("a.md = %q", b)
 	}
 }
+
+func TestParseScanFlagsConcurrency(t *testing.T) {
+	_, sopt, _, err := parseScanFlags("scan", []string{"--batch-concurrency", "8", "/tmp"})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if sopt.concurrency != 8 {
+		t.Fatalf("concurrency = %d, attendu 8", sopt.concurrency)
+	}
+	_, def, _, err := parseScanFlags("scan", []string{"/tmp"})
+	if err != nil {
+		t.Fatalf("parse défaut: %v", err)
+	}
+	if def.concurrency != 4 {
+		t.Fatalf("défaut concurrency = %d, attendu 4", def.concurrency)
+	}
+}

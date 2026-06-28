@@ -182,6 +182,7 @@ func parseScanFlags(sub string, args []string) (options, scanOptions, string, er
 		fs.DurationVar(&sopt.pollInterval, "poll-interval", 10*time.Second, "fréquence de poll des jobs")
 		fs.StringVar(&opt.tableFormat, "table-format", "markdown", "format des tableaux (markdown par défaut)")
 		fs.IntVar(&sopt.maxBytes, "max-batch-bytes", 100_000_000, "taille max approximative du JSONL d'un lot, en octets (0 = illimité)")
+		fs.IntVar(&sopt.concurrency, "batch-concurrency", 4, "nombre max de lots batch traités concurremment (1 = séquentiel)")
 	}
 	if err := fs.Parse(args); err != nil {
 		return opt, sopt, "", err
