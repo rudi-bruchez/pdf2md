@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -15,6 +16,11 @@ import (
 	"pachadata.com/pdf2md/v2/internal/discovery"
 	"pachadata.com/pdf2md/v2/internal/ocr"
 )
+
+// errInterrompu est la sentinelle renvoyée quand le drapeau interrupted est
+// levé hors d'un contexte annulé (filet de sécurité, évite un exit code 0
+// silencieux si markInterrupted est appelé sur un chemin non-ctx futur).
+var errInterrompu = errors.New("traitement interrompu")
 
 type scanOptions struct {
 	excludeGlobs   []string
@@ -119,7 +125,10 @@ func runResume(ctx context.Context, b ocr.BatchBackend, root string, opt options
 	}
 
 	if r.wasInterrupted() {
-		return r.sum, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return r.sum, err
+		}
+		return r.sum, errInterrompu
 	}
 	return r.sum, nil
 }
@@ -362,7 +371,10 @@ func processChunks(ctx context.Context, b ocr.BatchBackend, root string, chunks 
 	}
 	wg.Wait()
 	if r.wasInterrupted() {
-		return r.sum, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return r.sum, err
+		}
+		return r.sum, errInterrompu
 	}
 	return r.sum, nil
 }

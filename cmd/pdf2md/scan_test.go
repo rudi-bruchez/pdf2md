@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -388,5 +390,59 @@ func TestProcessChunksInterruptionPreservesJournal(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "a.md")); !os.IsNotExist(err) {
 		t.Fatal("aucun .md ne doit être écrit après interruption au poll")
+	}
+}
+
+// uniqueJobBatch attribue un JobID unique par lot, pour exercer le journal
+// multi-jobs avec plusieurs handles distincts en vol simultanément.
+type uniqueJobBatch struct {
+	allBackend
+	counter int32
+}
+
+func (u *uniqueJobBatch) SubmitBatch(ctx context.Context, jobs []ocr.Job, opt ocr.Options) (ocr.BatchHandle, error) {
+	h, _ := u.allBackend.SubmitBatch(ctx, jobs, opt)
+	h.JobID = fmt.Sprintf("job-%d", atomic.AddInt32(&u.counter, 1))
+	return h, nil
+}
+
+func TestProcessChunksInterruptionPreservesMultipleJobs(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "a.pdf"), []byte("%PDF"), 0o644)
+	os.WriteFile(filepath.Join(root, "b.pdf"), []byte("%PDF"), 0o644)
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	// Barrière : on n'annule qu'une fois les DEUX lots soumis (addJob fait
+	// avant poll), de sorte que les deux handles sont dans le journal au
+	// moment de l'annulation. Rendez-vous déterministe, sans sleep.
+	var pmu sync.Mutex
+	arrived := 0
+	ready := make(chan struct{})
+	poll := func(pctx context.Context, b ocr.BatchBackend, h ocr.BatchHandle, _ time.Duration) (ocr.BatchStatus, error) {
+		pmu.Lock()
+		arrived++
+		n := arrived
+		pmu.Unlock()
+		if n == 2 {
+			cancel()
+			close(ready)
+		}
+		<-ready
+		return ocr.BatchStatus{}, pctx.Err()
+	}
+
+	fb := &uniqueJobBatch{allBackend: allBackend{md: "X"}}
+	// maxItems 1 => un lot par PDF ; concurrency 2 => les deux en vol ensemble.
+	_, err := runScan(ctx, fb, root, options{}, scanOptions{maxItems: 1, concurrency: 2}, poll)
+	if err == nil {
+		t.Fatal("une interruption doit renvoyer une erreur")
+	}
+	jr, ok, lerr := batch.Load(root)
+	if lerr != nil || !ok {
+		t.Fatalf("journal des jobs en vol non préservé: ok=%v err=%v", ok, lerr)
+	}
+	if len(jr.Jobs) != 2 {
+		t.Fatalf("journal contient %d jobs, attendu 2 (deux handles distincts en vol)", len(jr.Jobs))
 	}
 }
