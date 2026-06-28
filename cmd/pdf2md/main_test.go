@@ -339,8 +339,16 @@ func TestRunScanImplicitResumeDoesNotResubmit(t *testing.T) {
 	if len(rb.submitted) != 0 {
 		t.Fatalf("SubmitBatch appelé %d fois, attendu 0 (document déjà récupéré par la reprise)", len(rb.submitted))
 	}
-	if sum.succeeded != 1 {
-		t.Fatalf("résumé = %+v", sum)
+	// Pas de double comptage (finding #2) : le fichier récupéré est compté une
+	// seule fois, en skipped (déjà à jour après la reprise), pas en succeeded.
+	if sum.succeeded != 0 {
+		t.Fatalf("succeeded = %d, attendu 0 (la reprise implicite ne se reverse pas dans le résumé)", sum.succeeded)
+	}
+	if sum.skipped != 1 {
+		t.Fatalf("skipped = %d, attendu 1", sum.skipped)
+	}
+	if sum.discovered != sum.skipped+sum.submitted {
+		t.Fatalf("discovered (%d) != skipped (%d) + submitted (%d)", sum.discovered, sum.skipped, sum.submitted)
 	}
 	if b, _ := os.ReadFile(filepath.Join(root, "a.md")); string(b) != "Repris\n" {
 		t.Fatalf("a.md = %q", b)

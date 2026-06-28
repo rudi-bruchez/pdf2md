@@ -55,40 +55,73 @@ func pollUntilDone(ctx context.Context, b ocr.BatchBackend, h ocr.BatchHandle, i
 	}
 }
 
-// runResume relit le journal des jobs en vol, les termine, écrit les .md
-// manquants, puis supprime le journal.
+// runResume relit le journal des jobs en vol et les termine, de façon
+// tolérante : un job réussi écrit ses .md et est retiré du journal ; un job en
+// échec (poll, état non-succès, sortie indisponible, récupération) compte
+// failed + .ocr.err.txt et est retiré ; une interruption préserve les jobs non
+// encore traités. Séquentiel (chemin de récupération, rare).
 func runResume(ctx context.Context, b ocr.BatchBackend, root string, opt options, poll pollFunc) (summary, error) {
-	var sum summary
 	jr, ok, err := batch.Load(root)
 	if err != nil {
-		return sum, err
+		return summary{}, err
 	}
 	if !ok {
-		return sum, nil // rien à reprendre
+		return summary{}, nil
 	}
+
+	r := newScanRun(root, opt)
+	r.mu.Lock()
 	for _, h := range jr.Jobs {
+		r.inflight[h.JobID] = h
+	}
+	r.mu.Unlock()
+
+	for _, h := range jr.Jobs {
+		if ctx.Err() != nil {
+			r.markInterrupted()
+			break
+		}
 		st, err := poll(ctx, b, h, 0)
 		if err != nil {
-			return sum, err
+			if ctx.Err() != nil {
+				r.markInterrupted()
+				break
+			}
+			r.failHandle(h, fmt.Sprintf("reprise : poll du job %s : %v", h.JobID, err))
+			_ = r.doneJob(h.JobID)
+			continue
 		}
 		if st.State != ocr.BatchSuccess {
-			_ = batch.Remove(root) // ne pas laisser un journal orphelin bloquer les runs futurs
-			return sum, fmt.Errorf("reprise : job %s en échec (%s)", h.JobID, st.State)
+			r.failHandle(h, fmt.Sprintf("reprise : job %s en échec (%s)", h.JobID, st.State))
+			_ = r.doneJob(h.JobID)
+			continue
 		}
 		if st.OutputFileID != "" {
 			h.OutputFileID = st.OutputFileID
 		}
+		if h.OutputFileID == "" {
+			r.failHandle(h, fmt.Sprintf("reprise : job %s sortie indisponible (OutputFileID vide)", h.JobID))
+			_ = r.doneJob(h.JobID)
+			continue
+		}
 		s, f, err := writeResults(ctx, b, h, opt)
 		if err != nil {
-			return sum, err
+			if ctx.Err() != nil {
+				r.markInterrupted()
+				break
+			}
+			r.failHandle(h, fmt.Sprintf("reprise : récupération du job %s : %v", h.JobID, err))
+			_ = r.doneJob(h.JobID)
+			continue
 		}
-		sum.succeeded += s
-		sum.failed += f
+		r.addResults(s, f)
+		_ = r.doneJob(h.JobID)
 	}
-	if err := batch.Remove(root); err != nil {
-		return sum, err
+
+	if r.wasInterrupted() {
+		return r.sum, ctx.Err()
 	}
-	return sum, nil
+	return r.sum, nil
 }
 
 // runScan découvre, classe, soumet par lots, poll, récupère, écrit les .md.
@@ -125,16 +158,16 @@ func runScan(ctx context.Context, b ocr.BatchBackend, root string, opt options, 
 		return sum, nil
 	}
 
-	// Reprise implicite avant la classification : les .md récupérés par la
-	// reprise seront vus comme "à jour" et skippés à l'étape suivante.
-	if !sopt.force {
-		if _, ok, _ := batch.Load(root); ok {
-			rs, err := runResume(ctx, b, root, opt, poll)
-			if err != nil {
-				return sum, err
-			}
-			sum.succeeded += rs.succeeded
-			sum.failed += rs.failed
+	// Drainage du journal en vol AVANT la classification, indépendamment de
+	// --force (findings #2, #9, #12). Les compteurs de cette reprise ne sont
+	// pas reversés dans le résumé : la classification qui suit compte les
+	// fichiers récupérés (skipped) et re-planifie les échecs (todo).
+	if jr, ok, lerr := batch.Load(root); lerr != nil {
+		slog.Warn("journal inflight illisible : suppression et poursuite du scan", "err", lerr)
+		_ = batch.Remove(root)
+	} else if ok && len(jr.Jobs) > 0 {
+		if _, derr := runResume(ctx, b, root, opt, poll); derr != nil {
+			return sum, derr // interruption pendant le drainage (code 1)
 		}
 	}
 
@@ -277,6 +310,18 @@ func (r *scanRun) wasInterrupted() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.interrupted
+}
+
+// failHandle compte chaque document d'un handle en échec (chemins du mapping)
+// et écrit un .ocr.err.txt. Variante de failChunk pour la reprise, où l'on n'a
+// que le handle (pas les Job d'origine).
+func (r *scanRun) failHandle(h ocr.BatchHandle, msg string) {
+	for _, path := range h.Mapping {
+		writeErrorFile(path, msg)
+	}
+	r.mu.Lock()
+	r.sum.failed += len(h.Mapping)
+	r.mu.Unlock()
 }
 
 // failChunk compte chaque document d'un lot en échec et écrit un .ocr.err.txt.

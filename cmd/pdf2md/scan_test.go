@@ -244,6 +244,114 @@ func TestProcessChunksEmptyOutputGuard(t *testing.T) {
 	}
 }
 
+// resumeMixed : un job réussit (FetchResults ok), l'autre est FAILED au poll.
+type resumeMixed struct{}
+
+func (resumeMixed) Convert(context.Context, string, ocr.Options) (ocr.Result, error) {
+	return ocr.Result{}, nil
+}
+func (resumeMixed) SubmitBatch(context.Context, []ocr.Job, ocr.Options) (ocr.BatchHandle, error) {
+	return ocr.BatchHandle{}, nil
+}
+func (resumeMixed) PollBatch(_ context.Context, h ocr.BatchHandle) (ocr.BatchStatus, error) {
+	if h.JobID == "fail" {
+		return ocr.BatchStatus{State: ocr.BatchFailed}, nil
+	}
+	return ocr.BatchStatus{State: ocr.BatchSuccess, OutputFileID: "out"}, nil
+}
+func (resumeMixed) FetchResults(_ context.Context, h ocr.BatchHandle) ([]ocr.BatchResult, error) {
+	var out []ocr.BatchResult
+	for id := range h.Mapping {
+		out = append(out, ocr.BatchResult{CustomID: id, Result: ocr.Result{Markdown: "OK", PageCount: 1}})
+	}
+	return out, nil
+}
+
+func TestRunResumeTolerant(t *testing.T) {
+	root := t.TempDir()
+	okPDF := filepath.Join(root, "ok.pdf")
+	failPDF := filepath.Join(root, "fail.pdf")
+	os.WriteFile(okPDF, []byte("%PDF"), 0o644)
+	os.WriteFile(failPDF, []byte("%PDF"), 0o644)
+
+	jr := batch.Journal{
+		ToolVersion: version,
+		Jobs: []ocr.BatchHandle{
+			{JobID: "ok", OutputFileID: "out", Mapping: map[string]string{batch.CustomID(root, okPDF): okPDF}},
+			{JobID: "fail", Mapping: map[string]string{batch.CustomID(root, failPDF): failPDF}},
+		},
+	}
+	if err := batch.Save(root, jr); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	sum, err := runResume(context.Background(), resumeMixed{}, root, options{}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runResume tolérant ne doit pas échouer: %v", err)
+	}
+	if sum.succeeded != 1 || sum.failed != 1 {
+		t.Fatalf("résumé = %+v, attendu succeeded=1 failed=1", sum)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "ok.md")); string(b) != "OK\n" {
+		t.Fatalf("ok.md = %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "fail.ocr.err.txt")); len(b) == 0 {
+		t.Fatal("fail.ocr.err.txt manquant")
+	}
+	if _, ok, _ := batch.Load(root); ok {
+		t.Fatal("journal non supprimé après reprise complète")
+	}
+}
+
+func TestRunScanDrainsJournalEvenWithForce(t *testing.T) {
+	root := t.TempDir()
+	pdf := filepath.Join(root, "a.pdf")
+	os.WriteFile(pdf, []byte("%PDF"), 0o644)
+
+	cid := batch.CustomID(root, pdf)
+	jr := batch.Journal{
+		ToolVersion: version,
+		Jobs: []ocr.BatchHandle{{
+			JobID: "job", OutputFileID: "out",
+			Mapping: map[string]string{cid: pdf},
+		}},
+	}
+	if err := batch.Save(root, jr); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	rb := &recordingBatch{allBackend: allBackend{md: "Drained"}}
+	// --force : le drainage doit quand même consommer le job en vol d'abord.
+	_, err := runScan(context.Background(), rb, root, options{}, scanOptions{force: true}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runScan: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "a.md")); string(b) != "Drained\n" {
+		t.Fatalf("a.md = %q, le drainage du journal aurait dû l'écrire", b)
+	}
+}
+
+func TestRunScanCorruptJournalRemovedAndContinues(t *testing.T) {
+	root := t.TempDir()
+	pdf := filepath.Join(root, "a.pdf")
+	os.WriteFile(pdf, []byte("%PDF"), 0o644)
+	// Journal illisible.
+	os.MkdirAll(filepath.Join(root, ".pdf2md"), 0o755)
+	os.WriteFile(batch.JournalPath(root), []byte("{ pas du json"), 0o644)
+
+	fb := allBackend{md: "Neuf"}
+	sum, err := runScan(context.Background(), fb, root, options{}, scanOptions{}, immediatePoll)
+	if err != nil {
+		t.Fatalf("un journal corrompu ne doit pas faire échouer le scan: %v", err)
+	}
+	if sum.succeeded != 1 {
+		t.Fatalf("résumé = %+v, attendu succeeded=1", sum)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "a.md")); string(b) != "Neuf\n" {
+		t.Fatalf("a.md = %q", b)
+	}
+}
+
 func TestProcessChunksInterruptionPreservesJournal(t *testing.T) {
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "a.pdf"), []byte("%PDF"), 0o644)
