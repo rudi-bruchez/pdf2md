@@ -372,6 +372,23 @@ func TestParseScanFlagsConcurrency(t *testing.T) {
 	}
 }
 
+func TestCommonFlagsParsedInBothModes(t *testing.T) {
+	fopt, _, err := parseFileFlags([]string{"--model", "X", "--backend", "local", "f.pdf"})
+	if err != nil {
+		t.Fatalf("fichier: %v", err)
+	}
+	if fopt.model != "X" || fopt.backend != "local" {
+		t.Fatalf("mode fichier: %+v", fopt)
+	}
+	sopt, _, _, err := parseScanFlags("scan", []string{"--model", "Y", "--backend", "mistral", "/dir"})
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if sopt.model != "Y" || sopt.backend != "mistral" {
+		t.Fatalf("mode scan: %+v", sopt)
+	}
+}
+
 func TestDefaultsFromConsts(t *testing.T) {
 	opt, _, err := parseFileFlags([]string{"x.pdf"})
 	if err != nil {

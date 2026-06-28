@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"pachadata.com/pdf2md/v2/internal/atomic"
@@ -47,7 +48,7 @@ type options struct {
 
 func main() {
 	// Annule proprement sur SIGINT/SIGTERM.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	code, err := dispatch(ctx, os.Args[1:])
@@ -128,13 +129,10 @@ func dispatch(ctx context.Context, args []string) (int, error) {
 	return 0, nil
 }
 
-func parseFileFlags(args []string) (options, string, error) {
-	fs := flag.NewFlagSet("pdf2md", flag.ContinueOnError)
-	var opt options
-	fs.StringVar(&opt.out, "o", "", "chemin de sortie (- pour stdout) ; défaut : <fichier>.md à côté")
+// registerCommonFlags enregistre les flags partagés entre le mode fichier et le
+// mode scan. Les flags propres à chaque mode restent dans leur parseur.
+func registerCommonFlags(fs *flag.FlagSet, opt *options) {
 	fs.StringVar(&opt.backend, "backend", "", "mistral | local (défaut : auto)")
-	fs.StringVar(&opt.lang, "lang", "fra", "langue OCR du backend local (P1)")
-	fs.StringVar(&opt.pages, "pages", "", "sous-ensemble de pages (ex. 1-10, 3, 5-) ; mode fichier unique")
 	fs.StringVar(&opt.model, "model", ocr.DefaultModel, "modèle OCR cloud")
 	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique)")
 	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")
@@ -142,8 +140,17 @@ func parseFileFlags(args []string) (options, string, error) {
 	fs.BoolVar(&opt.raw, "raw", false, "ne pas nettoyer le texte OCR")
 	fs.BoolVar(&opt.quiet, "quiet", false, "silence des messages de progression")
 	fs.BoolVar(&opt.quiet, "q", false, "alias de --quiet")
-	fs.BoolVar(&opt.showVersion, "version", false, "afficher la version et quitter")
 	fs.BoolVar(&opt.writeSidecar, "write-sidecar-json", false, "écrire un sidecar .ocr.json à côté de chaque PDF réussi")
+}
+
+func parseFileFlags(args []string) (options, string, error) {
+	fs := flag.NewFlagSet("pdf2md", flag.ContinueOnError)
+	var opt options
+	registerCommonFlags(fs, &opt)
+	fs.StringVar(&opt.out, "o", "", "chemin de sortie (- pour stdout) ; défaut : <fichier>.md à côté")
+	fs.StringVar(&opt.lang, "lang", "fra", "langue OCR du backend local (P1)")
+	fs.StringVar(&opt.pages, "pages", "", "sous-ensemble de pages 1-based (ex. 1-10, 3, 5-) ; mode fichier unique")
+	fs.BoolVar(&opt.showVersion, "version", false, "afficher la version et quitter")
 	if err := fs.Parse(args); err != nil {
 		return opt, "", err
 	}
@@ -163,15 +170,7 @@ func parseScanFlags(sub string, args []string) (options, scanOptions, string, er
 	var opt options
 	var sopt scanOptions
 	var excludes multiFlag
-	fs.StringVar(&opt.backend, "backend", "", "mistral | local (défaut : auto)")
-	fs.StringVar(&opt.model, "model", ocr.DefaultModel, "modèle OCR cloud")
-	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique)")
-	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")
-	fs.StringVar(&opt.logFormat, "log-format", "text", "format des logs : text | json")
-	fs.BoolVar(&opt.raw, "raw", false, "ne pas nettoyer le texte OCR")
-	fs.BoolVar(&opt.quiet, "quiet", false, "silence des messages de progression")
-	fs.BoolVar(&opt.quiet, "q", false, "alias de --quiet")
-	fs.BoolVar(&opt.writeSidecar, "write-sidecar-json", false, "écrire un sidecar .ocr.json à côté de chaque PDF réussi")
+	registerCommonFlags(fs, &opt)
 	if sub == "scan" {
 		fs.Var(&excludes, "exclude-glob", "motif d'exclusion, répétable")
 		fs.BoolVar(&sopt.includeHidden, "include-hidden", false, "inclure les fichiers cachés")
