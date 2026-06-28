@@ -3,6 +3,7 @@
 package sidecar
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,18 +20,37 @@ type doc struct {
 	SourceSHA256 string     `json:"source_sha256"`
 }
 
-// JSON construit les octets du sidecar normalisé pour un document.
+// JSON construit les octets du sidecar normalisé pour un document. Le hash
+// source est réutilisé depuis res.SourceSHA256 s'il est fourni (chemin sync),
+// sinon le fichier est relu (chemin batch).
 func JSON(res ocr.Result, model, sourcePath string) ([]byte, error) {
-	sum, err := sha256File(sourcePath)
-	if err != nil {
-		return nil, err
+	sum := res.SourceSHA256
+	if sum == "" {
+		var err error
+		sum, err = sha256File(sourcePath)
+		if err != nil {
+			return nil, err
+		}
 	}
 	pages := res.Pages
 	if pages == nil {
 		pages = []ocr.Page{}
 	}
 	d := doc{Pages: pages, PageCount: res.PageCount, Model: model, SourceSHA256: sum}
-	return json.MarshalIndent(d, "", "  ")
+	return encodeNoHTMLEscape(d)
+}
+
+// encodeNoHTMLEscape sérialise en JSON indenté sans échapper <, > et & (le
+// markdown OCR doit rester lisible). Encoder.Encode ajoute un saut de ligne final.
+func encodeNoHTMLEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func sha256File(path string) (string, error) {

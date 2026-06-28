@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -62,7 +64,7 @@ type ocrResponse struct {
 }
 
 func (m *mistral) Convert(ctx context.Context, path string, opt Options) (Result, error) {
-	uri, err := dataURI(path)
+	uri, sum, err := dataURIAndHash(path)
 	if err != nil {
 		return Result{}, err
 	}
@@ -80,7 +82,9 @@ func (m *mistral) Convert(ctx context.Context, path string, opt Options) (Result
 	if err := json.Unmarshal(respBytes, &resp); err != nil {
 		return Result{}, fmt.Errorf("décodage réponse OCR : %w", err)
 	}
-	return resultFromOCR(resp), nil
+	res := resultFromOCR(resp)
+	res.SourceSHA256 = sum
+	return res, nil
 }
 
 // ocrRequestBody construit le corps JSON d'un appel OCR.
@@ -131,6 +135,17 @@ func dataURI(path string) (string, error) {
 		return "", fmt.Errorf("lecture du PDF %s : %w", path, err)
 	}
 	return "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(data), nil
+}
+
+// dataURIAndHash lit le PDF une seule fois et renvoie le data-URI base64 et le
+// sha256 hexadécimal des octets source.
+func dataURIAndHash(path string) (uri, sum string, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", fmt.Errorf("lecture du PDF %s : %w", path, err)
+	}
+	h := sha256.Sum256(data)
+	return "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(data), hex.EncodeToString(h[:]), nil
 }
 
 // doJSON exécute une requête JSON et renvoie le corps de réponse. Erreur si le
