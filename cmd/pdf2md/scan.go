@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -232,6 +233,11 @@ func writeResults(ctx context.Context, b ocr.BatchBackend, h ocr.BatchHandle, op
 			continue
 		}
 		md := clean.Render([]string{r.Result.Markdown}, opt.raw)
+		if strings.TrimSpace(md) == "" {
+			writeErrorFile(path, "résultat OCR vide")
+			failed++
+			continue
+		}
 		if err := atomic.WriteFile(discovery.MarkdownPath(path), []byte(md), 0o644); err != nil {
 			return succeeded, failed, err
 		}

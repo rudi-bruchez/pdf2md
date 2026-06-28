@@ -8,6 +8,13 @@ import (
 	"net/http"
 )
 
+// Défauts partagés du backend OCR cloud, référencés par les flags CLI et la
+// construction de requête.
+const (
+	DefaultModel       = "mistral-ocr-latest"
+	DefaultTableFormat = "markdown"
+)
+
 // Page est le markdown OCR d'une page, repéré par son index.
 type Page struct {
 	Index    int    `json:"index"`
@@ -15,11 +22,12 @@ type Page struct {
 }
 
 // Result est la sortie OCR d'un document : markdown fusionné, nombre de pages,
-// et le markdown par page (pour un éventuel sidecar).
+// le markdown par page (pour un éventuel sidecar), et le hash du PDF source.
 type Result struct {
-	Markdown  string
-	PageCount int
-	Pages     []Page
+	Markdown     string
+	PageCount    int
+	Pages        []Page
+	SourceSHA256 string // hash sha256 du PDF source, rempli par le chemin sync (F9)
 }
 
 // Options porte les paramètres de rendu influents.

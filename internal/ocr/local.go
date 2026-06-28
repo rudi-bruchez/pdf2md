@@ -59,6 +59,10 @@ func runLit(ctx context.Context, path, lang string) ([]byte, error) {
 }
 
 // nbPages compte les pages d'une sortie lit (sections séparées par le form-feed).
+// Une sortie vide ou blanche compte 0 page.
 func nbPages(raw []byte) int {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return 0
+	}
 	return strings.Count(string(raw), "\f") + 1
 }

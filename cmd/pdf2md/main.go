@@ -15,7 +15,9 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"pachadata.com/pdf2md/v2/internal/atomic"
@@ -47,7 +49,7 @@ type options struct {
 
 func main() {
 	// Annule proprement sur SIGINT/SIGTERM.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	code, err := dispatch(ctx, os.Args[1:])
@@ -112,6 +114,13 @@ func dispatch(ctx context.Context, args []string) (int, error) {
 		fmt.Println("pdf2md", version)
 		return 0, nil
 	}
+	if opt.pages != "" {
+		conv, err := pagesToZeroBased(opt.pages)
+		if err != nil {
+			return 1, err
+		}
+		opt.pages = conv
+	}
 	if err := setupLogger(opt.logFormat); err != nil {
 		return 1, err
 	}
@@ -128,22 +137,28 @@ func dispatch(ctx context.Context, args []string) (int, error) {
 	return 0, nil
 }
 
-func parseFileFlags(args []string) (options, string, error) {
-	fs := flag.NewFlagSet("pdf2md", flag.ContinueOnError)
-	var opt options
-	fs.StringVar(&opt.out, "o", "", "chemin de sortie (- pour stdout) ; défaut : <fichier>.md à côté")
+// registerCommonFlags enregistre les flags partagés entre le mode fichier et le
+// mode scan. Les flags propres à chaque mode restent dans leur parseur.
+func registerCommonFlags(fs *flag.FlagSet, opt *options) {
 	fs.StringVar(&opt.backend, "backend", "", "mistral | local (défaut : auto)")
-	fs.StringVar(&opt.lang, "lang", "fra", "langue OCR du backend local (P1)")
-	fs.StringVar(&opt.pages, "pages", "", "sous-ensemble de pages (ex. 1-10, 3, 5-) ; mode fichier unique")
-	fs.StringVar(&opt.model, "model", "mistral-ocr-latest", "modèle OCR cloud")
+	fs.StringVar(&opt.model, "model", ocr.DefaultModel, "modèle OCR cloud")
 	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique)")
 	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")
 	fs.StringVar(&opt.logFormat, "log-format", "text", "format des logs : text | json")
 	fs.BoolVar(&opt.raw, "raw", false, "ne pas nettoyer le texte OCR")
 	fs.BoolVar(&opt.quiet, "quiet", false, "silence des messages de progression")
 	fs.BoolVar(&opt.quiet, "q", false, "alias de --quiet")
-	fs.BoolVar(&opt.showVersion, "version", false, "afficher la version et quitter")
 	fs.BoolVar(&opt.writeSidecar, "write-sidecar-json", false, "écrire un sidecar .ocr.json à côté de chaque PDF réussi")
+}
+
+func parseFileFlags(args []string) (options, string, error) {
+	fs := flag.NewFlagSet("pdf2md", flag.ContinueOnError)
+	var opt options
+	registerCommonFlags(fs, &opt)
+	fs.StringVar(&opt.out, "o", "", "chemin de sortie (- pour stdout) ; défaut : <fichier>.md à côté")
+	fs.StringVar(&opt.lang, "lang", "fra", "langue OCR du backend local (P1)")
+	fs.StringVar(&opt.pages, "pages", "", "sous-ensemble de pages 1-based (ex. 1-10, 3, 5-) ; mode fichier unique")
+	fs.BoolVar(&opt.showVersion, "version", false, "afficher la version et quitter")
 	if err := fs.Parse(args); err != nil {
 		return opt, "", err
 	}
@@ -163,15 +178,7 @@ func parseScanFlags(sub string, args []string) (options, scanOptions, string, er
 	var opt options
 	var sopt scanOptions
 	var excludes multiFlag
-	fs.StringVar(&opt.backend, "backend", "", "mistral | local (défaut : auto)")
-	fs.StringVar(&opt.model, "model", "mistral-ocr-latest", "modèle OCR cloud")
-	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique)")
-	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")
-	fs.StringVar(&opt.logFormat, "log-format", "text", "format des logs : text | json")
-	fs.BoolVar(&opt.raw, "raw", false, "ne pas nettoyer le texte OCR")
-	fs.BoolVar(&opt.quiet, "quiet", false, "silence des messages de progression")
-	fs.BoolVar(&opt.quiet, "q", false, "alias de --quiet")
-	fs.BoolVar(&opt.writeSidecar, "write-sidecar-json", false, "écrire un sidecar .ocr.json à côté de chaque PDF réussi")
+	registerCommonFlags(fs, &opt)
 	if sub == "scan" {
 		fs.Var(&excludes, "exclude-glob", "motif d'exclusion, répétable")
 		fs.BoolVar(&sopt.includeHidden, "include-hidden", false, "inclure les fichiers cachés")
@@ -180,7 +187,7 @@ func parseScanFlags(sub string, args []string) (options, scanOptions, string, er
 		fs.BoolVar(&sopt.dryRun, "dry-run", false, "planifier sans soumettre")
 		fs.IntVar(&sopt.maxItems, "max-batch-items", 0, "taille max d'un lot (0 = illimité)")
 		fs.DurationVar(&sopt.pollInterval, "poll-interval", 10*time.Second, "fréquence de poll des jobs")
-		fs.StringVar(&opt.tableFormat, "table-format", "markdown", "format des tableaux (markdown par défaut)")
+		fs.StringVar(&opt.tableFormat, "table-format", ocr.DefaultTableFormat, "format des tableaux (markdown par défaut)")
 		fs.IntVar(&sopt.maxBytes, "max-batch-bytes", 100_000_000, "taille max approximative du JSONL d'un lot, en octets (0 = illimité)")
 		fs.IntVar(&sopt.concurrency, "batch-concurrency", 4, "nombre max de lots batch traités concurremment (1 = séquentiel)")
 	}
@@ -317,7 +324,7 @@ func removeStaleError(pdfPath string) {
 func ocrOptions(opt options) ocr.Options {
 	tf := opt.tableFormat
 	if tf == "" {
-		tf = "markdown"
+		tf = ocr.DefaultTableFormat
 	}
 	return ocr.Options{
 		Model:       opt.model,
@@ -328,6 +335,59 @@ func ocrOptions(opt options) ocr.Options {
 	}
 }
 
+// pagesToZeroBased convertit une spécification de pages 1-based (saisie
+// utilisateur) en 0-based (attendu par l'API Mistral). Jetons séparés par des
+// virgules : "N", "N-M", "N-", "-M". Rejette un numéro < 1 ou non numérique.
+func pagesToZeroBased(s string) (string, error) {
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			return "", fmt.Errorf("--pages : jeton vide dans %q", s)
+		}
+		conv, err := convertPageToken(p)
+		if err != nil {
+			return "", err
+		}
+		out = append(out, conv)
+	}
+	return strings.Join(out, ","), nil
+}
+
+// convertPageToken convertit un jeton 1-based unique (page ou plage) en 0-based.
+func convertPageToken(tok string) (string, error) {
+	if !strings.Contains(tok, "-") {
+		return decr1(tok)
+	}
+	a, b, _ := strings.Cut(tok, "-")
+	var lo, hi string
+	var err error
+	if a != "" {
+		if lo, err = decr1(a); err != nil {
+			return "", err
+		}
+	}
+	if b != "" {
+		if hi, err = decr1(b); err != nil {
+			return "", err
+		}
+	}
+	return lo + "-" + hi, nil
+}
+
+// decr1 décrémente un entier 1-based (>= 1) de 1 et renvoie sa forme 0-based.
+func decr1(s string) (string, error) {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return "", fmt.Errorf("--pages : numéro de page invalide %q", s)
+	}
+	if n < 1 {
+		return "", fmt.Errorf("--pages : les pages sont 1-based, %q invalide", s)
+	}
+	return strconv.Itoa(n - 1), nil
+}
+
 // runFile convertit un seul PDF et écrit le markdown (par défaut <base>.md à
 // côté ; -o pour un chemin explicite, -o - pour stdout).
 func runFile(ctx context.Context, b ocr.Backend, input string, opt options) error {
@@ -336,6 +396,9 @@ func runFile(ctx context.Context, b ocr.Backend, input string, opt options) erro
 		return fmt.Errorf("conversion de %s : %w", input, err)
 	}
 	md := clean.Render([]string{res.Markdown}, opt.raw)
+	if strings.TrimSpace(md) == "" {
+		return fmt.Errorf("résultat OCR vide pour %s", input)
+	}
 
 	switch opt.out {
 	case "-":

@@ -371,3 +371,93 @@ func TestParseScanFlagsConcurrency(t *testing.T) {
 		t.Fatalf("défaut concurrency = %d, attendu 4", def.concurrency)
 	}
 }
+
+func TestCommonFlagsParsedInBothModes(t *testing.T) {
+	fopt, _, err := parseFileFlags([]string{"--model", "X", "--backend", "local", "f.pdf"})
+	if err != nil {
+		t.Fatalf("fichier: %v", err)
+	}
+	if fopt.model != "X" || fopt.backend != "local" {
+		t.Fatalf("mode fichier: %+v", fopt)
+	}
+	sopt, _, _, err := parseScanFlags("scan", []string{"--model", "Y", "--backend", "mistral", "/dir"})
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if sopt.model != "Y" || sopt.backend != "mistral" {
+		t.Fatalf("mode scan: %+v", sopt)
+	}
+}
+
+func TestDefaultsFromConsts(t *testing.T) {
+	opt, _, err := parseFileFlags([]string{"x.pdf"})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if opt.model != ocr.DefaultModel {
+		t.Fatalf("model défaut = %q, attendu %q", opt.model, ocr.DefaultModel)
+	}
+	if got := ocrOptions(options{}).TableFormat; got != ocr.DefaultTableFormat {
+		t.Fatalf("table_format défaut = %q, attendu %q", got, ocr.DefaultTableFormat)
+	}
+}
+
+func TestRunScanEmptyResultIsFailure(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "empty.pdf")
+	os.WriteFile(p, []byte("%PDF"), 0o644)
+	cid := batch.CustomID(root, p)
+	fb := mixedBatch{results: map[string]ocr.BatchResult{
+		cid: {CustomID: cid, Result: ocr.Result{Markdown: "   ", PageCount: 1}},
+	}}
+	sum, err := runScan(context.Background(), fb, root, options{}, scanOptions{}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runScan: %v", err)
+	}
+	if sum.succeeded != 0 || sum.failed != 1 {
+		t.Fatalf("résumé = %+v, attendu succeeded=0 failed=1", sum)
+	}
+	if _, e := os.Stat(filepath.Join(root, "empty.md")); !os.IsNotExist(e) {
+		t.Fatal("empty.md ne devrait pas être écrit pour un résultat vide")
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "empty.ocr.err.txt")); len(b) == 0 {
+		t.Fatal("empty.ocr.err.txt manquant")
+	}
+}
+
+func TestRunFileEmptyResultErrors(t *testing.T) {
+	dir := t.TempDir()
+	pdf := filepath.Join(dir, "doc.pdf")
+	os.WriteFile(pdf, []byte("%PDF"), 0o644)
+	err := runFile(context.Background(), fakeBackend{md: "  \n ", pages: 1}, pdf, options{})
+	if err == nil {
+		t.Fatal("un résultat vide doit renvoyer une erreur")
+	}
+	if _, e := os.Stat(filepath.Join(dir, "doc.md")); !os.IsNotExist(e) {
+		t.Fatal("doc.md ne devrait pas être écrit pour un résultat vide")
+	}
+}
+
+func TestPagesToZeroBased(t *testing.T) {
+	ok := map[string]string{
+		"1-10":    "0-9",
+		"3":       "2",
+		"5-":      "4-",
+		"-10":     "-9",
+		"1,3,5-7": "0,2,4-6",
+	}
+	for in, want := range ok {
+		got, err := pagesToZeroBased(in)
+		if err != nil {
+			t.Fatalf("%q: erreur inattendue %v", in, err)
+		}
+		if got != want {
+			t.Fatalf("%q -> %q, attendu %q", in, got, want)
+		}
+	}
+	for _, bad := range []string{"0", "abc", "1,,2", "0-5", "-0", ""} {
+		if _, err := pagesToZeroBased(bad); err == nil {
+			t.Fatalf("%q aurait dû échouer", bad)
+		}
+	}
+}

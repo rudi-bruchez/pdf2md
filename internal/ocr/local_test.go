@@ -108,3 +108,18 @@ func TestNewLocalRegistered(t *testing.T) {
 		t.Errorf("type %T, attendu *local", b)
 	}
 }
+
+func TestNbPages(t *testing.T) {
+	if got := nbPages(nil); got != 0 {
+		t.Fatalf("nbPages(nil) = %d, attendu 0", got)
+	}
+	if got := nbPages([]byte("   \n\t")); got != 0 {
+		t.Fatalf("nbPages(blanc) = %d, attendu 0", got)
+	}
+	if got := nbPages([]byte("a")); got != 1 {
+		t.Fatalf("nbPages(\"a\") = %d, attendu 1", got)
+	}
+	if got := nbPages([]byte("a\fb")); got != 2 {
+		t.Fatalf("nbPages(\"a\\fb\") = %d, attendu 2", got)
+	}
+}

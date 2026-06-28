@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -62,7 +64,7 @@ type ocrResponse struct {
 }
 
 func (m *mistral) Convert(ctx context.Context, path string, opt Options) (Result, error) {
-	uri, err := dataURI(path)
+	uri, sum, err := dataURIAndHash(path)
 	if err != nil {
 		return Result{}, err
 	}
@@ -80,18 +82,20 @@ func (m *mistral) Convert(ctx context.Context, path string, opt Options) (Result
 	if err := json.Unmarshal(respBytes, &resp); err != nil {
 		return Result{}, fmt.Errorf("décodage réponse OCR : %w", err)
 	}
-	return resultFromOCR(resp), nil
+	res := resultFromOCR(resp)
+	res.SourceSHA256 = sum
+	return res, nil
 }
 
 // ocrRequestBody construit le corps JSON d'un appel OCR.
 func ocrRequestBody(documentURL string, opt Options) map[string]any {
 	model := opt.Model
 	if model == "" {
-		model = "mistral-ocr-latest"
+		model = DefaultModel
 	}
 	tf := opt.TableFormat
 	if tf == "" {
-		tf = "markdown"
+		tf = DefaultTableFormat
 	}
 	body := map[string]any{
 		"model": model,
@@ -131,6 +135,17 @@ func dataURI(path string) (string, error) {
 		return "", fmt.Errorf("lecture du PDF %s : %w", path, err)
 	}
 	return "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(data), nil
+}
+
+// dataURIAndHash lit le PDF une seule fois et renvoie le data-URI base64 et le
+// sha256 hexadécimal des octets source.
+func dataURIAndHash(path string) (uri, sum string, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", fmt.Errorf("lecture du PDF %s : %w", path, err)
+	}
+	h := sha256.Sum256(data)
+	return "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(data), hex.EncodeToString(h[:]), nil
 }
 
 // doJSON exécute une requête JSON et renvoie le corps de réponse. Erreur si le
@@ -182,7 +197,7 @@ func (m *mistral) SubmitBatch(ctx context.Context, jobs []Job, opt Options) (Bat
 	}
 	model := opt.Model
 	if model == "" {
-		model = "mistral-ocr-latest"
+		model = DefaultModel
 	}
 	createBody, _ := json.Marshal(map[string]any{
 		"input_files": []string{fileID},
@@ -294,20 +309,51 @@ func (m *mistral) PollBatch(ctx context.Context, h BatchHandle) (BatchStatus, er
 	return st, nil
 }
 
-// FetchResults récupère et décode la sortie JSONL d'un job batch terminé.
+// doStream exécute une requête et renvoie la réponse ouverte pour une lecture
+// en flux ; l'appelant DOIT fermer resp.Body. Erreur (extrait borné à 1 Mo) si
+// le code HTTP n'est pas 2xx. Ne journalise jamais la clé.
+func (m *mistral) doStream(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	var r io.Reader
+	if body != nil {
+		r = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, m.baseURL+path, r)
+	if err != nil {
+		return nil, fmt.Errorf("construction requête %s : %w", path, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+m.apiKey)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", m.ua)
+
+	resp, err := m.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("appel %s : %w", path, err)
+	}
+	if resp.StatusCode/100 != 2 {
+		out, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		return nil, fmt.Errorf("%s : HTTP %d : %s", path, resp.StatusCode, snippet(out))
+	}
+	return resp, nil
+}
+
+// FetchResults récupère et décode la sortie JSONL d'un job batch terminé, en
+// streaming (aucune troncature de la sortie complète).
 func (m *mistral) FetchResults(ctx context.Context, h BatchHandle) ([]BatchResult, error) {
-	respBytes, err := m.doJSON(ctx, http.MethodGet, "/v1/files/"+h.OutputFileID+"/content", nil)
+	resp, err := m.doStream(ctx, http.MethodGet, "/v1/files/"+h.OutputFileID+"/content", nil)
 	if err != nil {
 		return nil, err
 	}
-	return parseBatchOutput(respBytes)
+	defer resp.Body.Close()
+	return parseBatchOutput(resp.Body)
 }
 
-// parseBatchOutput décode chaque ligne de la sortie JSONL d'un job batch.
-func parseBatchOutput(jsonl []byte) ([]BatchResult, error) {
+// parseBatchOutput décode chaque ligne JSONL de la sortie d'un job batch, en
+// flux. Le buffer par-ligne (64 Mo) borne un document, pas la sortie complète.
+func parseBatchOutput(r io.Reader) ([]BatchResult, error) {
 	var out []BatchResult
-	sc := bufio.NewScanner(bytes.NewReader(jsonl))
-	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 1<<20), 64<<20) // lignes JSONL longues (images base64)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -319,8 +365,8 @@ func parseBatchOutput(jsonl []byte) ([]BatchResult, error) {
 				Message string `json:"message"`
 			} `json:"error"`
 			Response *struct {
-				StatusCode int         `json:"status_code"`
-				Body       ocrResponse `json:"body"`
+				StatusCode int             `json:"status_code"`
+				Body       json.RawMessage `json:"body"`
 			} `json:"response"`
 		}
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
@@ -331,7 +377,14 @@ func parseBatchOutput(jsonl []byte) ([]BatchResult, error) {
 		case rec.Error != nil:
 			br.Err = rec.Error.Message
 		case rec.Response != nil && rec.Response.StatusCode/100 == 2:
-			br.Result = resultFromOCR(rec.Response.Body)
+			var body ocrResponse
+			if err := json.Unmarshal(rec.Response.Body, &body); err != nil {
+				br.Err = fmt.Sprintf("décodage corps batch (custom_id %s) : %v", rec.CustomID, err)
+			} else {
+				br.Result = resultFromOCR(body)
+			}
+		case rec.Response != nil:
+			br.Err = fmt.Sprintf("HTTP %d : %s", rec.Response.StatusCode, snippet(rec.Response.Body))
 		default:
 			br.Err = "réponse batch sans corps exploitable"
 		}

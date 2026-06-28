@@ -29,6 +29,11 @@ func Walk(root string, opt Options) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chemin absolu de %s : %w", root, err)
 	}
+	for _, g := range opt.ExcludeGlobs {
+		if _, err := filepath.Match(g, ""); err != nil {
+			return nil, fmt.Errorf("motif --exclude-glob invalide %q : %w", g, err)
+		}
+	}
 	var found []string
 	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -80,19 +85,24 @@ func excluded(path string, globs []string) bool {
 	return false
 }
 
+// stripExt retire l'extension d'un chemin.
+func stripExt(p string) string {
+	return strings.TrimSuffix(p, filepath.Ext(p))
+}
+
 // MarkdownPath renvoie le chemin du .md voisin d'un PDF.
 func MarkdownPath(pdfPath string) string {
-	return strings.TrimSuffix(pdfPath, filepath.Ext(pdfPath)) + ".md"
+	return stripExt(pdfPath) + ".md"
 }
 
 // SidecarPath renvoie le chemin du sidecar .ocr.json voisin d'un PDF.
 func SidecarPath(pdfPath string) string {
-	return strings.TrimSuffix(pdfPath, filepath.Ext(pdfPath)) + ".ocr.json"
+	return stripExt(pdfPath) + ".ocr.json"
 }
 
 // ErrorPath renvoie le chemin du fichier de diagnostic .ocr.err.txt voisin d'un PDF.
 func ErrorPath(pdfPath string) string {
-	return strings.TrimSuffix(pdfPath, filepath.Ext(pdfPath)) + ".ocr.err.txt"
+	return stripExt(pdfPath) + ".ocr.err.txt"
 }
 
 // NeedsProcessing applique la règle make : à traiter sauf si le .md voisin
