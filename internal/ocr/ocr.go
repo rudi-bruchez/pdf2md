@@ -8,6 +8,13 @@ import (
 	"net/http"
 )
 
+// Défauts partagés du backend OCR cloud, référencés par les flags CLI et la
+// construction de requête.
+const (
+	DefaultModel       = "mistral-ocr-latest"
+	DefaultTableFormat = "markdown"
+)
+
 // Page est le markdown OCR d'une page, repéré par son index.
 type Page struct {
 	Index    int    `json:"index"`

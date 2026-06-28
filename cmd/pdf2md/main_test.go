@@ -371,3 +371,16 @@ func TestParseScanFlagsConcurrency(t *testing.T) {
 		t.Fatalf("défaut concurrency = %d, attendu 4", def.concurrency)
 	}
 }
+
+func TestDefaultsFromConsts(t *testing.T) {
+	opt, _, err := parseFileFlags([]string{"x.pdf"})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if opt.model != ocr.DefaultModel {
+		t.Fatalf("model défaut = %q, attendu %q", opt.model, ocr.DefaultModel)
+	}
+	if got := ocrOptions(options{}).TableFormat; got != ocr.DefaultTableFormat {
+		t.Fatalf("table_format défaut = %q, attendu %q", got, ocr.DefaultTableFormat)
+	}
+}

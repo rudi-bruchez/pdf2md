@@ -87,11 +87,11 @@ func (m *mistral) Convert(ctx context.Context, path string, opt Options) (Result
 func ocrRequestBody(documentURL string, opt Options) map[string]any {
 	model := opt.Model
 	if model == "" {
-		model = "mistral-ocr-latest"
+		model = DefaultModel
 	}
 	tf := opt.TableFormat
 	if tf == "" {
-		tf = "markdown"
+		tf = DefaultTableFormat
 	}
 	body := map[string]any{
 		"model": model,
@@ -182,7 +182,7 @@ func (m *mistral) SubmitBatch(ctx context.Context, jobs []Job, opt Options) (Bat
 	}
 	model := opt.Model
 	if model == "" {
-		model = "mistral-ocr-latest"
+		model = DefaultModel
 	}
 	createBody, _ := json.Marshal(map[string]any{
 		"input_files": []string{fileID},

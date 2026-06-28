@@ -135,7 +135,7 @@ func parseFileFlags(args []string) (options, string, error) {
 	fs.StringVar(&opt.backend, "backend", "", "mistral | local (défaut : auto)")
 	fs.StringVar(&opt.lang, "lang", "fra", "langue OCR du backend local (P1)")
 	fs.StringVar(&opt.pages, "pages", "", "sous-ensemble de pages (ex. 1-10, 3, 5-) ; mode fichier unique")
-	fs.StringVar(&opt.model, "model", "mistral-ocr-latest", "modèle OCR cloud")
+	fs.StringVar(&opt.model, "model", ocr.DefaultModel, "modèle OCR cloud")
 	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique)")
 	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")
 	fs.StringVar(&opt.logFormat, "log-format", "text", "format des logs : text | json")
@@ -164,7 +164,7 @@ func parseScanFlags(sub string, args []string) (options, scanOptions, string, er
 	var sopt scanOptions
 	var excludes multiFlag
 	fs.StringVar(&opt.backend, "backend", "", "mistral | local (défaut : auto)")
-	fs.StringVar(&opt.model, "model", "mistral-ocr-latest", "modèle OCR cloud")
+	fs.StringVar(&opt.model, "model", ocr.DefaultModel, "modèle OCR cloud")
 	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique)")
 	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")
 	fs.StringVar(&opt.logFormat, "log-format", "text", "format des logs : text | json")
@@ -180,7 +180,7 @@ func parseScanFlags(sub string, args []string) (options, scanOptions, string, er
 		fs.BoolVar(&sopt.dryRun, "dry-run", false, "planifier sans soumettre")
 		fs.IntVar(&sopt.maxItems, "max-batch-items", 0, "taille max d'un lot (0 = illimité)")
 		fs.DurationVar(&sopt.pollInterval, "poll-interval", 10*time.Second, "fréquence de poll des jobs")
-		fs.StringVar(&opt.tableFormat, "table-format", "markdown", "format des tableaux (markdown par défaut)")
+		fs.StringVar(&opt.tableFormat, "table-format", ocr.DefaultTableFormat, "format des tableaux (markdown par défaut)")
 		fs.IntVar(&sopt.maxBytes, "max-batch-bytes", 100_000_000, "taille max approximative du JSONL d'un lot, en octets (0 = illimité)")
 		fs.IntVar(&sopt.concurrency, "batch-concurrency", 4, "nombre max de lots batch traités concurremment (1 = séquentiel)")
 	}
@@ -317,7 +317,7 @@ func removeStaleError(pdfPath string) {
 func ocrOptions(opt options) ocr.Options {
 	tf := opt.tableFormat
 	if tf == "" {
-		tf = "markdown"
+		tf = ocr.DefaultTableFormat
 	}
 	return ocr.Options{
 		Model:       opt.model,
