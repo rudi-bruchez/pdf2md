@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"pachadata.com/pdf2md/v2/internal/atomic"
@@ -224,4 +225,89 @@ func writeResults(ctx context.Context, b ocr.BatchBackend, h ocr.BatchHandle, op
 		succeeded++
 	}
 	return succeeded, failed, nil
+}
+
+// scanRun porte l'état partagé d'un run de scan parallélisé : compteurs du
+// résumé, ensemble des jobs batch en vol (pour le journal), et drapeau
+// d'interruption. Toutes les mutations passent par le mutex.
+type scanRun struct {
+	mu          sync.Mutex
+	root        string
+	opt         options
+	sum         summary
+	inflight    map[string]ocr.BatchHandle
+	interrupted bool
+}
+
+func newScanRun(root string, opt options) *scanRun {
+	return &scanRun{root: root, opt: opt, inflight: map[string]ocr.BatchHandle{}}
+}
+
+// addJob enregistre un handle soumis et réécrit le journal.
+func (r *scanRun) addJob(h ocr.BatchHandle) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.inflight[h.JobID] = h
+	return r.persistLocked()
+}
+
+// doneJob retire un handle terminé (succès ou échec) et réécrit le journal,
+// ou supprime le fichier s'il ne reste aucun job en vol.
+func (r *scanRun) doneJob(jobID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.inflight, jobID)
+	return r.persistLocked()
+}
+
+// persistLocked écrit le journal (mutex tenu). Vide => suppression du fichier.
+func (r *scanRun) persistLocked() error {
+	if len(r.inflight) == 0 {
+		return batch.Remove(r.root)
+	}
+	jr := batch.Journal{
+		ToolVersion: version,
+		Model:       r.opt.model,
+		BaseURL:     r.opt.baseURL,
+		Jobs:        make([]ocr.BatchHandle, 0, len(r.inflight)),
+	}
+	for _, h := range r.inflight {
+		jr.Jobs = append(jr.Jobs, h)
+	}
+	return batch.Save(r.root, jr)
+}
+
+func (r *scanRun) addSubmitted(n int) {
+	r.mu.Lock()
+	r.sum.submitted += n
+	r.mu.Unlock()
+}
+
+func (r *scanRun) addResults(s, f int) {
+	r.mu.Lock()
+	r.sum.succeeded += s
+	r.sum.failed += f
+	r.mu.Unlock()
+}
+
+func (r *scanRun) markInterrupted() {
+	r.mu.Lock()
+	r.interrupted = true
+	r.mu.Unlock()
+}
+
+func (r *scanRun) wasInterrupted() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.interrupted
+}
+
+// failChunk compte chaque document d'un lot en échec et écrit un .ocr.err.txt.
+func (r *scanRun) failChunk(chunk []ocr.Job, msg string) {
+	for _, jb := range chunk {
+		writeErrorFile(jb.Path, msg)
+	}
+	r.mu.Lock()
+	r.sum.failed += len(chunk)
+	r.mu.Unlock()
 }
