@@ -437,3 +437,27 @@ func TestRunFileEmptyResultErrors(t *testing.T) {
 		t.Fatal("doc.md ne devrait pas être écrit pour un résultat vide")
 	}
 }
+
+func TestPagesToZeroBased(t *testing.T) {
+	ok := map[string]string{
+		"1-10":    "0-9",
+		"3":       "2",
+		"5-":      "4-",
+		"-10":     "-9",
+		"1,3,5-7": "0,2,4-6",
+	}
+	for in, want := range ok {
+		got, err := pagesToZeroBased(in)
+		if err != nil {
+			t.Fatalf("%q: erreur inattendue %v", in, err)
+		}
+		if got != want {
+			t.Fatalf("%q -> %q, attendu %q", in, got, want)
+		}
+	}
+	for _, bad := range []string{"0", "abc", "1,,2", "0-5", "-0", ""} {
+		if _, err := pagesToZeroBased(bad); err == nil {
+			t.Fatalf("%q aurait dû échouer", bad)
+		}
+	}
+}

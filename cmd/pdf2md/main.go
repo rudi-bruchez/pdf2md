@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -112,6 +113,13 @@ func dispatch(ctx context.Context, args []string) (int, error) {
 	if opt.showVersion {
 		fmt.Println("pdf2md", version)
 		return 0, nil
+	}
+	if opt.pages != "" {
+		conv, err := pagesToZeroBased(opt.pages)
+		if err != nil {
+			return 1, err
+		}
+		opt.pages = conv
 	}
 	if err := setupLogger(opt.logFormat); err != nil {
 		return 1, err
@@ -325,6 +333,59 @@ func ocrOptions(opt options) ocr.Options {
 		Lang:        opt.lang,
 		Raw:         opt.raw,
 	}
+}
+
+// pagesToZeroBased convertit une spécification de pages 1-based (saisie
+// utilisateur) en 0-based (attendu par l'API Mistral). Jetons séparés par des
+// virgules : "N", "N-M", "N-", "-M". Rejette un numéro < 1 ou non numérique.
+func pagesToZeroBased(s string) (string, error) {
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			return "", fmt.Errorf("--pages : jeton vide dans %q", s)
+		}
+		conv, err := convertPageToken(p)
+		if err != nil {
+			return "", err
+		}
+		out = append(out, conv)
+	}
+	return strings.Join(out, ","), nil
+}
+
+// convertPageToken convertit un jeton 1-based unique (page ou plage) en 0-based.
+func convertPageToken(tok string) (string, error) {
+	if !strings.Contains(tok, "-") {
+		return decr1(tok)
+	}
+	a, b, _ := strings.Cut(tok, "-")
+	var lo, hi string
+	var err error
+	if a != "" {
+		if lo, err = decr1(a); err != nil {
+			return "", err
+		}
+	}
+	if b != "" {
+		if hi, err = decr1(b); err != nil {
+			return "", err
+		}
+	}
+	return lo + "-" + hi, nil
+}
+
+// decr1 décrémente un entier 1-based (>= 1) de 1 et renvoie sa forme 0-based.
+func decr1(s string) (string, error) {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return "", fmt.Errorf("--pages : numéro de page invalide %q", s)
+	}
+	if n < 1 {
+		return "", fmt.Errorf("--pages : les pages sont 1-based, %q invalide", s)
+	}
+	return strconv.Itoa(n - 1), nil
 }
 
 // runFile convertit un seul PDF et écrit le markdown (par défaut <base>.md à
