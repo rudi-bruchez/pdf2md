@@ -25,7 +25,11 @@ func JSON(res ocr.Result, model, sourcePath string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := doc{Pages: res.Pages, PageCount: res.PageCount, Model: model, SourceSHA256: sum}
+	pages := res.Pages
+	if pages == nil {
+		pages = []ocr.Page{}
+	}
+	d := doc{Pages: pages, PageCount: res.PageCount, Model: model, SourceSHA256: sum}
 	return json.MarshalIndent(d, "", "  ")
 }
 

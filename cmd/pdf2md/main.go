@@ -83,7 +83,7 @@ func dispatch(ctx context.Context, args []string) (int, error) {
 			var ok bool
 			bb, ok = backend.(ocr.BatchBackend)
 			if !ok {
-				return 1, fmt.Errorf("le backend %q ne supporte pas le mode batch", opt.backend)
+				return 1, errors.New("le mode scan nécessite le backend mistral (traitement par lot) ; définir MISTRAL_API_KEY ou --backend mistral")
 			}
 		}
 		var sum summary

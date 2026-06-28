@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"pachadata.com/pdf2md/v2/internal/ocr"
@@ -48,5 +49,19 @@ func TestJSON(t *testing.T) {
 	p0 := pages[0].(map[string]any)
 	if p0["index"].(float64) != 0 || p0["markdown"] != "p1" {
 		t.Errorf("pages[0] = %v", p0)
+	}
+}
+
+func TestJSONNilPagesIsEmptyArray(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "x.pdf")
+	os.WriteFile(src, []byte("%PDF"), 0o644)
+
+	data, err := JSON(ocr.Result{Markdown: "x", PageCount: 1, Pages: nil}, "m", src)
+	if err != nil {
+		t.Fatalf("JSON: %v", err)
+	}
+	if !strings.Contains(string(data), "\"pages\": []") {
+		t.Errorf("pages devrait être [] et non null : %s", data)
 	}
 }
