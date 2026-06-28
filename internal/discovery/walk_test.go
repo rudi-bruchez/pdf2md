@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -103,5 +104,30 @@ func TestWalkSkipsSymlinkByDefault(t *testing.T) {
 	}
 	if got[0] != real {
 		t.Fatalf("attendu %s, obtenu %s", real, got[0])
+	}
+}
+
+func TestWalkRejectsBadGlob(t *testing.T) {
+	_, err := Walk(t.TempDir(), Options{ExcludeGlobs: []string{"[draft"}})
+	if err == nil {
+		t.Fatal("un motif invalide doit renvoyer une erreur")
+	}
+	if !errors.Is(err, filepath.ErrBadPattern) {
+		t.Fatalf("err = %v, attendu ErrBadPattern", err)
+	}
+}
+
+func TestStripExtPaths(t *testing.T) {
+	if got := MarkdownPath("/x/y.pdf"); got != "/x/y.md" {
+		t.Fatalf("MarkdownPath = %q", got)
+	}
+	if got := SidecarPath("/x/y.pdf"); got != "/x/y.ocr.json" {
+		t.Fatalf("SidecarPath = %q", got)
+	}
+	if got := ErrorPath("/x/y.pdf"); got != "/x/y.ocr.err.txt" {
+		t.Fatalf("ErrorPath = %q", got)
+	}
+	if got := MarkdownPath("/x/noext"); got != "/x/noext.md" {
+		t.Fatalf("MarkdownPath sans extension = %q", got)
 	}
 }
