@@ -384,3 +384,39 @@ func TestDefaultsFromConsts(t *testing.T) {
 		t.Fatalf("table_format défaut = %q, attendu %q", got, ocr.DefaultTableFormat)
 	}
 }
+
+func TestRunScanEmptyResultIsFailure(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "empty.pdf")
+	os.WriteFile(p, []byte("%PDF"), 0o644)
+	cid := batch.CustomID(root, p)
+	fb := mixedBatch{results: map[string]ocr.BatchResult{
+		cid: {CustomID: cid, Result: ocr.Result{Markdown: "   ", PageCount: 1}},
+	}}
+	sum, err := runScan(context.Background(), fb, root, options{}, scanOptions{}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runScan: %v", err)
+	}
+	if sum.succeeded != 0 || sum.failed != 1 {
+		t.Fatalf("résumé = %+v, attendu succeeded=0 failed=1", sum)
+	}
+	if _, e := os.Stat(filepath.Join(root, "empty.md")); !os.IsNotExist(e) {
+		t.Fatal("empty.md ne devrait pas être écrit pour un résultat vide")
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "empty.ocr.err.txt")); len(b) == 0 {
+		t.Fatal("empty.ocr.err.txt manquant")
+	}
+}
+
+func TestRunFileEmptyResultErrors(t *testing.T) {
+	dir := t.TempDir()
+	pdf := filepath.Join(dir, "doc.pdf")
+	os.WriteFile(pdf, []byte("%PDF"), 0o644)
+	err := runFile(context.Background(), fakeBackend{md: "  \n ", pages: 1}, pdf, options{})
+	if err == nil {
+		t.Fatal("un résultat vide doit renvoyer une erreur")
+	}
+	if _, e := os.Stat(filepath.Join(dir, "doc.md")); !os.IsNotExist(e) {
+		t.Fatal("doc.md ne devrait pas être écrit pour un résultat vide")
+	}
+}

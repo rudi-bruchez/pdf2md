@@ -336,6 +336,9 @@ func runFile(ctx context.Context, b ocr.Backend, input string, opt options) erro
 		return fmt.Errorf("conversion de %s : %w", input, err)
 	}
 	md := clean.Render([]string{res.Markdown}, opt.raw)
+	if strings.TrimSpace(md) == "" {
+		return fmt.Errorf("résultat OCR vide pour %s", input)
+	}
 
 	switch opt.out {
 	case "-":
