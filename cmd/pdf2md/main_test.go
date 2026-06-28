@@ -339,10 +339,35 @@ func TestRunScanImplicitResumeDoesNotResubmit(t *testing.T) {
 	if len(rb.submitted) != 0 {
 		t.Fatalf("SubmitBatch appelé %d fois, attendu 0 (document déjà récupéré par la reprise)", len(rb.submitted))
 	}
-	if sum.succeeded != 1 {
-		t.Fatalf("résumé = %+v", sum)
+	// Pas de double comptage (finding #2) : le fichier récupéré est compté une
+	// seule fois, en skipped (déjà à jour après la reprise), pas en succeeded.
+	if sum.succeeded != 0 {
+		t.Fatalf("succeeded = %d, attendu 0 (la reprise implicite ne se reverse pas dans le résumé)", sum.succeeded)
+	}
+	if sum.skipped != 1 {
+		t.Fatalf("skipped = %d, attendu 1", sum.skipped)
+	}
+	if sum.discovered != sum.skipped+sum.submitted {
+		t.Fatalf("discovered (%d) != skipped (%d) + submitted (%d)", sum.discovered, sum.skipped, sum.submitted)
 	}
 	if b, _ := os.ReadFile(filepath.Join(root, "a.md")); string(b) != "Repris\n" {
 		t.Fatalf("a.md = %q", b)
+	}
+}
+
+func TestParseScanFlagsConcurrency(t *testing.T) {
+	_, sopt, _, err := parseScanFlags("scan", []string{"--batch-concurrency", "8", "/tmp"})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if sopt.concurrency != 8 {
+		t.Fatalf("concurrency = %d, attendu 8", sopt.concurrency)
+	}
+	_, def, _, err := parseScanFlags("scan", []string{"/tmp"})
+	if err != nil {
+		t.Fatalf("parse défaut: %v", err)
+	}
+	if def.concurrency != 4 {
+		t.Fatalf("défaut concurrency = %d, attendu 4", def.concurrency)
 	}
 }
