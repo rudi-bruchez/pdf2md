@@ -305,15 +305,23 @@ func TestRunResumeTolerant(t *testing.T) {
 
 func TestRunScanDrainsJournalEvenWithForce(t *testing.T) {
 	root := t.TempDir()
+
+	// a.pdf existe sur disque : la découverte le trouve et --force le resoumet.
 	pdf := filepath.Join(root, "a.pdf")
 	os.WriteFile(pdf, []byte("%PDF"), 0o644)
 
-	cid := batch.CustomID(root, pdf)
+	// drained.pdf est un fichier fantôme : il n'existe PAS sur disque.
+	// La découverte ne le trouve jamais ; --force ne le resoumet donc jamais.
+	// La seule façon que drained.md soit écrit est que le drainage du journal
+	// ait lieu avant la classification (finding #9). Si le drainage est sauté,
+	// l'assertion ci-dessous échoue, prouvant la régression.
+	drained := filepath.Join(root, "drained.pdf")
+	cid := batch.CustomID(root, drained)
 	jr := batch.Journal{
 		ToolVersion: version,
 		Jobs: []ocr.BatchHandle{{
 			JobID: "job", OutputFileID: "out",
-			Mapping: map[string]string{cid: pdf},
+			Mapping: map[string]string{cid: drained},
 		}},
 	}
 	if err := batch.Save(root, jr); err != nil {
@@ -326,8 +334,10 @@ func TestRunScanDrainsJournalEvenWithForce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runScan: %v", err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(root, "a.md")); string(b) != "Drained\n" {
-		t.Fatalf("a.md = %q, le drainage du journal aurait dû l'écrire", b)
+	// drained.md ne peut exister que par le drainage : drained.pdf est absent du
+	// disque, donc jamais découvert ni resoumis par --force.
+	if b, _ := os.ReadFile(filepath.Join(root, "drained.md")); string(b) != "Drained\n" {
+		t.Fatalf("drained.md = %q, le drainage du journal aurait dû l'écrire", b)
 	}
 }
 
