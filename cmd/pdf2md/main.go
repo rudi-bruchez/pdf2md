@@ -133,7 +133,7 @@ func parseFileFlags(args []string) (options, string, error) {
 	fs := flag.NewFlagSet("pdf2md", flag.ContinueOnError)
 	var opt options
 	fs.StringVar(&opt.out, "o", "", "chemin de sortie (- pour stdout) ; défaut : <fichier>.md à côté")
-	fs.StringVar(&opt.backend, "backend", "", "mistral (défaut)")
+	fs.StringVar(&opt.backend, "backend", "", "mistral | local (défaut : auto)")
 	fs.StringVar(&opt.lang, "lang", "fra", "langue OCR du backend local (P1)")
 	fs.StringVar(&opt.pages, "pages", "", "sous-ensemble de pages (ex. 1-10, 3, 5-) ; mode fichier unique")
 	fs.StringVar(&opt.model, "model", "mistral-ocr-latest", "modèle OCR cloud")
@@ -164,7 +164,7 @@ func parseScanFlags(sub string, args []string) (options, scanOptions, string, er
 	var opt options
 	var sopt scanOptions
 	var excludes multiFlag
-	fs.StringVar(&opt.backend, "backend", "", "mistral (défaut)")
+	fs.StringVar(&opt.backend, "backend", "", "mistral | local (défaut : auto)")
 	fs.StringVar(&opt.model, "model", "mistral-ocr-latest", "modèle OCR cloud")
 	fs.StringVar(&opt.baseURL, "base-url", "", "endpoint OCR (défaut : API publique)")
 	fs.StringVar(&opt.env, "env", ".env", "fichier .env à charger")
@@ -254,22 +254,39 @@ func setupLogger(format string) error {
 	return nil
 }
 
-// buildBackend construit le backend OCR demandé à partir des options et de
-// l'environnement (clé et base-url).
+// selectBackend choisit le backend selon le flag explicite et la présence d'une
+// clé Mistral. warn signale un repli (à journaliser sur stderr).
+func selectBackend(explicit string, hasKey bool) (name string, warn bool) {
+	if explicit != "" {
+		return explicit, false
+	}
+	if hasKey {
+		return "mistral", false
+	}
+	return "local", true
+}
+
+// buildBackend construit le backend OCR : explicite via --backend, sinon auto
+// (mistral si clé, sinon repli local avec avertissement).
 func buildBackend(opt options) (ocr.Backend, error) {
-	name := opt.backend
-	if name == "" {
-		name = "mistral"
+	hasKey := os.Getenv("MISTRAL_API_KEY") != ""
+	name, warn := selectBackend(opt.backend, hasKey)
+	if warn {
+		slog.Warn("MISTRAL_API_KEY absente, repli sur l'OCR local lit")
 	}
 	baseURL := opt.baseURL
 	if baseURL == "" {
 		baseURL = os.Getenv("MISTRAL_BASE_URL")
 	}
-	return ocr.New(name, ocr.Config{
+	b, err := ocr.New(name, ocr.Config{
 		APIKey:    os.Getenv("MISTRAL_API_KEY"),
 		BaseURL:   baseURL,
 		UserAgent: "pdf2md/" + version,
 	})
+	if err != nil && warn {
+		return nil, fmt.Errorf("aucun backend disponible (ni clé Mistral ni binaire lit) : %w", err)
+	}
+	return b, err
 }
 
 // writeSidecarFile écrit le sidecar .ocr.json à côté du PDF source.
@@ -306,6 +323,7 @@ func ocrOptions(opt options) ocr.Options {
 		Model:       opt.model,
 		TableFormat: tf,
 		Pages:       opt.pages,
+		Lang:        opt.lang,
 		Raw:         opt.raw,
 	}
 }

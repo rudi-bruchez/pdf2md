@@ -13,6 +13,29 @@ import (
 	"pachadata.com/pdf2md/v2/internal/ocr"
 )
 
+func TestSelectBackend(t *testing.T) {
+	cases := []struct {
+		explicit string
+		hasKey   bool
+		name     string
+		warn     bool
+	}{
+		{"", true, "mistral", false},
+		{"", false, "local", true},
+		{"mistral", true, "mistral", false},
+		{"mistral", false, "mistral", false},
+		{"local", true, "local", false},
+		{"local", false, "local", false},
+	}
+	for _, c := range cases {
+		name, warn := selectBackend(c.explicit, c.hasKey)
+		if name != c.name || warn != c.warn {
+			t.Errorf("selectBackend(%q, %v) = (%q, %v), attendu (%q, %v)",
+				c.explicit, c.hasKey, name, warn, c.name, c.warn)
+		}
+	}
+}
+
 func TestNewLogHandler(t *testing.T) {
 	h, err := newLogHandler("text", io.Discard)
 	if err != nil {
