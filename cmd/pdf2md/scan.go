@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -160,38 +161,14 @@ func runScan(ctx context.Context, b ocr.BatchBackend, root string, opt options, 
 	}
 
 	jobs := batch.PlanJobs(root, todo)
-	for _, chunk := range batch.ChunkBySize(jobs, sopt.maxItems, sopt.maxBytes) {
-		h, err := b.SubmitBatch(ctx, chunk, ocrOptions(opt))
-		if err != nil {
-			return sum, err
-		}
-		sum.submitted += len(chunk)
-
-		jr := batch.Journal{ToolVersion: version, Model: opt.model, BaseURL: opt.baseURL, Jobs: []ocr.BatchHandle{h}}
-		if err := batch.Save(root, jr); err != nil {
-			return sum, err
-		}
-
-		st, err := poll(ctx, b, h, sopt.pollInterval)
-		if err != nil {
-			return sum, err
-		}
-		if st.State != ocr.BatchSuccess {
-			return sum, fmt.Errorf("job batch %s en échec (%s)", h.JobID, st.State)
-		}
-		h.OutputFileID = st.OutputFileID
-
-		s, f, err := writeResults(ctx, b, h, opt)
-		if err != nil {
-			return sum, err
-		}
-		sum.succeeded += s
-		sum.failed += f
-
-		if err := batch.Remove(root); err != nil {
-			return sum, err
-		}
+	chunks := batch.ChunkBySize(jobs, sopt.maxItems, sopt.maxBytes)
+	cs, err := processChunks(ctx, b, root, chunks, opt, sopt, poll)
+	if err != nil {
+		return sum, err
 	}
+	sum.submitted += cs.submitted
+	sum.succeeded += cs.succeeded
+	sum.failed += cs.failed
 	return sum, nil
 }
 
@@ -310,4 +287,93 @@ func (r *scanRun) failChunk(chunk []ocr.Job, msg string) {
 	r.mu.Lock()
 	r.sum.failed += len(chunk)
 	r.mu.Unlock()
+}
+
+// processChunks traite les lots concurremment via un pool borné par K
+// (sopt.concurrency, <= 0 => 1). Chaque lot a sa goroutine ; le sémaphore borne
+// le nombre de lots réellement en vol. Renvoie le résumé agrégé ; renvoie
+// l'erreur de contexte (et préserve le journal) si une interruption survient.
+func processChunks(ctx context.Context, b ocr.BatchBackend, root string, chunks [][]ocr.Job, opt options, sopt scanOptions, poll pollFunc) (summary, error) {
+	r := newScanRun(root, opt)
+	k := sopt.concurrency
+	if k <= 0 {
+		k = 1
+	}
+	sem := make(chan struct{}, k)
+	var wg sync.WaitGroup
+	for _, chunk := range chunks {
+		wg.Add(1)
+		go func(chunk []ocr.Job) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				r.markInterrupted()
+				return
+			}
+			defer func() { <-sem }()
+			r.processOne(ctx, b, chunk, sopt, poll)
+		}(chunk)
+	}
+	wg.Wait()
+	if r.wasInterrupted() {
+		return r.sum, ctx.Err()
+	}
+	return r.sum, nil
+}
+
+// processOne soumet un lot, poll jusqu'au terminal, écrit les .md. Tolérant :
+// un lot en échec (submit, poll, état non-succès, sortie indisponible) compte
+// failed + .ocr.err.txt sans faire tomber les autres. Une interruption laisse
+// le handle dans le journal pour la reprise.
+func (r *scanRun) processOne(ctx context.Context, b ocr.BatchBackend, chunk []ocr.Job, sopt scanOptions, poll pollFunc) {
+	h, err := b.SubmitBatch(ctx, chunk, ocrOptions(r.opt))
+	if err != nil {
+		if ctx.Err() != nil {
+			r.markInterrupted()
+			return
+		}
+		r.failChunk(chunk, fmt.Sprintf("soumission du lot impossible : %v", err))
+		return
+	}
+	r.addSubmitted(len(chunk))
+	if err := r.addJob(h); err != nil {
+		slog.Warn("écriture du journal impossible", "err", err)
+	}
+
+	st, err := poll(ctx, b, h, sopt.pollInterval)
+	if err != nil {
+		if ctx.Err() != nil {
+			r.markInterrupted() // handle laissé dans le journal pour la reprise
+			return
+		}
+		_ = r.doneJob(h.JobID)
+		r.failChunk(chunk, fmt.Sprintf("poll du job %s : %v", h.JobID, err))
+		return
+	}
+	if st.State != ocr.BatchSuccess {
+		_ = r.doneJob(h.JobID)
+		r.failChunk(chunk, fmt.Sprintf("job batch %s en échec (%s)", h.JobID, st.State))
+		return
+	}
+
+	h.OutputFileID = st.OutputFileID
+	if h.OutputFileID == "" {
+		_ = r.doneJob(h.JobID)
+		r.failChunk(chunk, fmt.Sprintf("job batch %s : sortie indisponible (OutputFileID vide)", h.JobID))
+		return
+	}
+
+	s, f, err := writeResults(ctx, b, h, r.opt)
+	if err != nil {
+		if ctx.Err() != nil {
+			r.markInterrupted()
+			return
+		}
+		_ = r.doneJob(h.JobID)
+		r.failChunk(chunk, fmt.Sprintf("récupération du lot %s : %v", h.JobID, err))
+		return
+	}
+	r.addResults(s, f)
+	_ = r.doneJob(h.JobID)
 }

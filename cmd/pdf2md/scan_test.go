@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"pachadata.com/pdf2md/v2/internal/batch"
 	"pachadata.com/pdf2md/v2/internal/ocr"
@@ -76,4 +80,195 @@ func index(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+// countingBatch instrumente SubmitBatch pour mesurer le parallélisme observé.
+type countingBatch struct {
+	allBackend
+	mu      sync.Mutex
+	active  int
+	maxSeen int
+}
+
+func (c *countingBatch) SubmitBatch(ctx context.Context, jobs []ocr.Job, opt ocr.Options) (ocr.BatchHandle, error) {
+	c.mu.Lock()
+	c.active++
+	if c.active > c.maxSeen {
+		c.maxSeen = c.active
+	}
+	c.mu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	c.mu.Lock()
+	c.active--
+	c.mu.Unlock()
+	return c.allBackend.SubmitBatch(ctx, jobs, opt)
+}
+
+func TestProcessChunksBoundsConcurrency(t *testing.T) {
+	root := t.TempDir()
+	for _, n := range []string{"a", "b", "c", "d"} {
+		os.WriteFile(filepath.Join(root, n+".pdf"), []byte("%PDF"), 0o644)
+	}
+	cb := &countingBatch{allBackend: allBackend{md: "X"}}
+	// maxItems 1 => un lot par PDF ; concurrency 2 => au plus 2 en vol.
+	sum, err := runScan(context.Background(), cb, root,
+		options{}, scanOptions{maxItems: 1, concurrency: 2}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runScan: %v", err)
+	}
+	if sum.succeeded != 4 {
+		t.Fatalf("succeeded = %d, attendu 4", sum.succeeded)
+	}
+	cb.mu.Lock()
+	max := cb.maxSeen
+	cb.mu.Unlock()
+	if max > 2 {
+		t.Fatalf("parallélisme observé %d, ne doit pas dépasser 2", max)
+	}
+	if max < 2 {
+		t.Fatalf("parallélisme observé %d, attendu au moins 2 (les lots doivent se recouvrir)", max)
+	}
+	if _, ok, _ := batch.Load(root); ok {
+		t.Fatal("le journal aurait dû être supprimé en fin de run")
+	}
+}
+
+// selectiveBatch fait échouer au poll tout lot dont un chemin contient failSubstr.
+type selectiveBatch struct {
+	failSubstr string
+}
+
+func (selectiveBatch) Convert(context.Context, string, ocr.Options) (ocr.Result, error) {
+	return ocr.Result{}, nil
+}
+func (s selectiveBatch) SubmitBatch(_ context.Context, jobs []ocr.Job, _ ocr.Options) (ocr.BatchHandle, error) {
+	mapping := map[string]string{}
+	id := "job-ok"
+	for _, j := range jobs {
+		mapping[j.CustomID] = j.Path
+		if strings.Contains(j.Path, s.failSubstr) {
+			id = "job-fail"
+		}
+	}
+	return ocr.BatchHandle{JobID: id, OutputFileID: "out", Mapping: mapping}, nil
+}
+func (selectiveBatch) PollBatch(_ context.Context, h ocr.BatchHandle) (ocr.BatchStatus, error) {
+	if h.JobID == "job-fail" {
+		return ocr.BatchStatus{State: ocr.BatchFailed}, nil
+	}
+	return ocr.BatchStatus{State: ocr.BatchSuccess, OutputFileID: "out"}, nil
+}
+func (selectiveBatch) FetchResults(_ context.Context, h ocr.BatchHandle) ([]ocr.BatchResult, error) {
+	var out []ocr.BatchResult
+	for id := range h.Mapping {
+		out = append(out, ocr.BatchResult{CustomID: id, Result: ocr.Result{Markdown: "OK", PageCount: 1}})
+	}
+	return out, nil
+}
+
+func TestProcessChunksTolerateFailedChunk(t *testing.T) {
+	root := t.TempDir()
+	good := filepath.Join(root, "good.pdf")
+	bad := filepath.Join(root, "bad.pdf")
+	os.WriteFile(good, []byte("%PDF"), 0o644)
+	os.WriteFile(bad, []byte("%PDF"), 0o644)
+
+	fb := selectiveBatch{failSubstr: "bad"}
+	sum, err := runScan(context.Background(), fb, root,
+		options{}, scanOptions{maxItems: 1, concurrency: 2}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runScan ne doit pas renvoyer d'erreur fatale: %v", err)
+	}
+	if sum.succeeded != 1 || sum.failed != 1 {
+		t.Fatalf("résumé = %+v, attendu succeeded=1 failed=1", sum)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "good.md")); string(b) != "OK\n" {
+		t.Fatalf("good.md = %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "bad.ocr.err.txt")); len(b) == 0 {
+		t.Fatal("bad.ocr.err.txt manquant ou vide")
+	}
+	if _, ok, _ := batch.Load(root); ok {
+		t.Fatal("le journal aurait dû être supprimé (tous les lots terminés)")
+	}
+}
+
+// noOutputBatch renvoie SUCCESS mais sans OutputFileID, et signale tout appel à
+// FetchResults (qui ne doit pas avoir lieu).
+type noOutputBatch struct {
+	mu      sync.Mutex
+	fetched bool
+}
+
+func (*noOutputBatch) Convert(context.Context, string, ocr.Options) (ocr.Result, error) {
+	return ocr.Result{}, nil
+}
+func (*noOutputBatch) SubmitBatch(_ context.Context, jobs []ocr.Job, _ ocr.Options) (ocr.BatchHandle, error) {
+	mapping := map[string]string{}
+	for _, j := range jobs {
+		mapping[j.CustomID] = j.Path
+	}
+	return ocr.BatchHandle{JobID: "job", OutputFileID: "", Mapping: mapping}, nil
+}
+func (*noOutputBatch) PollBatch(context.Context, ocr.BatchHandle) (ocr.BatchStatus, error) {
+	return ocr.BatchStatus{State: ocr.BatchSuccess, OutputFileID: ""}, nil
+}
+func (n *noOutputBatch) FetchResults(context.Context, ocr.BatchHandle) ([]ocr.BatchResult, error) {
+	n.mu.Lock()
+	n.fetched = true
+	n.mu.Unlock()
+	return nil, nil
+}
+
+func TestProcessChunksEmptyOutputGuard(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "a.pdf"), []byte("%PDF"), 0o644)
+
+	nb := &noOutputBatch{}
+	sum, err := runScan(context.Background(), nb, root,
+		options{}, scanOptions{concurrency: 1}, immediatePoll)
+	if err != nil {
+		t.Fatalf("runScan: %v", err)
+	}
+	if sum.failed != 1 || sum.succeeded != 0 {
+		t.Fatalf("résumé = %+v, attendu failed=1 succeeded=0", sum)
+	}
+	nb.mu.Lock()
+	fetched := nb.fetched
+	nb.mu.Unlock()
+	if fetched {
+		t.Fatal("FetchResults n'aurait pas dû être appelé avec un OutputFileID vide")
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "a.ocr.err.txt")); len(b) == 0 {
+		t.Fatal("a.ocr.err.txt manquant")
+	}
+}
+
+func TestProcessChunksInterruptionPreservesJournal(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "a.pdf"), []byte("%PDF"), 0o644)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	// Le poll annule le contexte puis renvoie l'erreur de contexte : simule
+	// un Ctrl-C survenu après la soumission.
+	poll := func(pctx context.Context, b ocr.BatchBackend, h ocr.BatchHandle, _ time.Duration) (ocr.BatchStatus, error) {
+		cancel()
+		return ocr.BatchStatus{}, context.Canceled
+	}
+
+	fb := allBackend{md: "X"}
+	_, err := runScan(ctx, fb, root, options{}, scanOptions{concurrency: 1}, poll)
+	if err == nil {
+		t.Fatal("une interruption doit renvoyer une erreur (code 1)")
+	}
+	jr, ok, lerr := batch.Load(root)
+	if lerr != nil || !ok {
+		t.Fatalf("le journal des jobs en vol doit être préservé: ok=%v err=%v", ok, lerr)
+	}
+	if len(jr.Jobs) != 1 {
+		t.Fatalf("journal contient %d jobs, attendu 1", len(jr.Jobs))
+	}
+	if _, err := os.Stat(filepath.Join(root, "a.md")); !os.IsNotExist(err) {
+		t.Fatal("aucun .md ne doit être écrit après interruption au poll")
+	}
 }
