@@ -3,6 +3,7 @@ package ocr
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -58,6 +59,48 @@ func TestMistralConvert(t *testing.T) {
 func TestMistralRegistered(t *testing.T) {
 	if _, err := New("mistral", Config{APIKey: "k", BaseURL: "http://x"}); err != nil {
 		t.Fatalf("mistral non enregistré : %v", err)
+	}
+}
+
+func TestParseBatchOutputStreamsAllLines(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 1000; i++ {
+		fmt.Fprintf(&b, `{"custom_id":"c%d","response":{"status_code":200,"body":{"pages":[{"index":0,"markdown":"p%d"}]}}}`+"\n", i, i)
+	}
+	res, err := parseBatchOutput(strings.NewReader(b.String()))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(res) != 1000 {
+		t.Fatalf("got %d résultats, attendu 1000 (aucune troncature)", len(res))
+	}
+	if res[999].Result.Markdown != "p999" || res[999].Err != "" {
+		t.Fatalf("dernière ligne = %+v", res[999])
+	}
+}
+
+func TestParseBatchOutputCapturesHTTPError(t *testing.T) {
+	line := `{"custom_id":"c1","response":{"status_code":429,"body":{"message":"rate limited"}}}` + "\n"
+	res, err := parseBatchOutput(strings.NewReader(line))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(res) != 1 {
+		t.Fatalf("got %d résultats, attendu 1", len(res))
+	}
+	if !strings.Contains(res[0].Err, "429") || !strings.Contains(res[0].Err, "rate limited") {
+		t.Fatalf("Err = %q, attendu le code HTTP et le corps réel", res[0].Err)
+	}
+}
+
+func TestParseBatchOutput2xxDecodes(t *testing.T) {
+	line := `{"custom_id":"c1","response":{"status_code":200,"body":{"pages":[{"index":0,"markdown":"hi"}]}}}` + "\n"
+	res, err := parseBatchOutput(strings.NewReader(line))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if res[0].Result.Markdown != "hi" || res[0].Err != "" {
+		t.Fatalf("résultat 2xx = %+v", res[0])
 	}
 }
 
