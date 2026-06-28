@@ -29,6 +29,7 @@ type Options struct {
 	IncludeImages bool   // include_image_base64
 	Pages         string // sous-ensemble de pages (ex. 1-10) ; mode fichier unique
 	Raw           bool   // ne pas nettoyer
+	Lang          string // langue OCR du backend local (format Tesseract, ex. fra)
 }
 
 // Config configure un client backend.
